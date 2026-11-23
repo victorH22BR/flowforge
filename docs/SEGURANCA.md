@@ -8,6 +8,7 @@ Este documento registra controles encontrados no MVP e lacunas conhecidas. Não 
 - Tokens JWT assinados com algoritmo HS256 e prazo de expiração.
 - Rotas privadas verificam usuário autenticado; operações de chatbot restringem por proprietário.
 - Upload restringe formatos, tamanho e conteúdo textual vazio.
+- Upload aplica limites de frequência, quantidade acumulada e chunks; a extração roda fora do event loop com concorrência limitada.
 - Limites para autenticação por IP, chat por IP e chat por chatbot, armazenados no banco.
 - Inicialização em produção rejeita a chave padrão/exemplo e CORS wildcard.
 - Chave do provedor de IA lida no backend, não enviada como dado do painel/widget.
@@ -31,8 +32,8 @@ Este documento registra controles encontrados no MVP e lacunas conhecidas. Não 
 - `visitor_id` identifica a conversa, mas não é uma credencial forte; não deve ser tratado como autenticação.
 - Não há recuperação de senha, verificação de e-mail, MFA ou fluxo de exclusão de conta.
 - Consentimento do visitante e aviso de privacidade comercial ainda devem ser implementados pelo operador.
-- Proteções contra prompt injection não são garantidas. Documentos e mensagens devem ser considerados conteúdo não confiável.
-- Extração de PDF não é sandbox isolada; revisite limites de CPU/memória e bibliotecas antes de operar com uploads públicos.
+- Documentos são enviados ao modelo como contexto não confiável, fora do papel `system`; isso reduz prompt injection, mas não garante que o modelo ignore todo conteúdo malicioso.
+- Extração de PDF não é sandbox de sistema operacional. O Compose de staging limita recursos do container e a concorrência por processo; mantenha limites de CPU/memória e bibliotecas revisados.
 - Rate limit usa janela fixa e banco; não substitui proteção de borda, monitoramento ou mitigação distribuída.
 - O frontend não grava mais o JWT no `localStorage`; sessões de painel usam cookie `HttpOnly`.
 - A autenticação Bearer continua aceita por compatibilidade durante a migração.

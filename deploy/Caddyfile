@@ -1,0 +1,6 @@
+{$PUBLIC_HOST} {
+	encode gzip
+	reverse_proxy web:80 {
+		header_up X-Forwarded-For {http.request.remote.host}
+	}
+}

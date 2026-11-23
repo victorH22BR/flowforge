@@ -13,6 +13,16 @@ services:
       timeout: 5s
       retries: 10
 
+  migrate:
+    build: ./backend
+    command: ["alembic", "-c", "alembic.ini", "upgrade", "head"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-flowforge}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-flowforge}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
   api:
     build: ./backend
     environment:
@@ -30,6 +40,12 @@ services:
       AI_MAX_OUTPUT_TOKENS: ${AI_MAX_OUTPUT_TOKENS:-600}
       MAX_DOCUMENT_BYTES: ${MAX_DOCUMENT_BYTES:-5242880}
       MAX_DOCUMENT_CHARACTERS: ${MAX_DOCUMENT_CHARACTERS:-500000}
+      MAX_DOCUMENTS_PER_BOT: ${MAX_DOCUMENTS_PER_BOT:-25}
+      MAX_DOCUMENT_CHARACTERS_PER_BOT: ${MAX_DOCUMENT_CHARACTERS_PER_BOT:-2000000}
+      MAX_DOCUMENTS_PER_USER: ${MAX_DOCUMENTS_PER_USER:-100}
+      MAX_DOCUMENT_CHARACTERS_PER_USER: ${MAX_DOCUMENT_CHARACTERS_PER_USER:-10000000}
+      MAX_DOCUMENT_CHUNKS_PER_UPLOAD: ${MAX_DOCUMENT_CHUNKS_PER_UPLOAD:-256}
+      DOCUMENT_UPLOAD_RATE_LIMIT_PER_HOUR: ${DOCUMENT_UPLOAD_RATE_LIMIT_PER_HOUR:-10}
       RETENTION_DAYS: ${RETENTION_DAYS:-365}
       APP_PUBLIC_URL: ${APP_PUBLIC_URL:-http://localhost:8000}
       SMTP_HOST: ${SMTP_HOST:-}
@@ -38,19 +54,27 @@ services:
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       SMTP_FROM: ${SMTP_FROM:-no-reply@flowforge.local}
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
     ports:
       - "${API_PORT:-8000}:8000"
 
   web:
-    build: ./frontend
-    environment:
-      VITE_API_URL: ${VITE_API_URL:-http://localhost:8000}
+    build:
+      context: ./frontend
+      target: production
+      args:
+        VITE_API_URL: ${VITE_API_URL:-}
     depends_on:
       - api
     ports:
-      - "${WEB_PORT:-5173}:5173"
+      - "${WEB_PORT:-5173}:80"
 
 volumes:
   flowforge_postgres_data:

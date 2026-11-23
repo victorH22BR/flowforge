@@ -17,6 +17,12 @@ class Settings(BaseSettings):
     max_message_length: int = 4000
     max_document_bytes: int = 5 * 1024 * 1024
     max_document_characters: int = Field(default=500_000, gt=0)
+    max_documents_per_bot: int = Field(default=25, gt=0)
+    max_document_characters_per_bot: int = Field(default=2_000_000, gt=0)
+    max_documents_per_user: int = Field(default=100, gt=0)
+    max_document_characters_per_user: int = Field(default=10_000_000, gt=0)
+    max_document_chunks_per_upload: int = Field(default=256, gt=0)
+    document_upload_rate_limit_per_hour: int = Field(default=10, gt=0)
     auth_rate_limit_per_minute: int = Field(default=10, gt=0)
     public_chat_rate_limit_per_minute: int = Field(default=20, gt=0)
     public_chat_daily_limit_per_bot: int = Field(default=500, gt=0)

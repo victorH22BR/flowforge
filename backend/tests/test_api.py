@@ -239,6 +239,88 @@ def test_upload_list_and_delete_document(client):
     assert client.get(f"/api/bots/{bot['id']}/documents", headers=headers).json() == []
 
 
+def test_document_upload_enforces_account_character_quota(client, monkeypatch):
+    monkeypatch.setattr(settings, "max_document_characters_per_bot", 100)
+    monkeypatch.setattr(settings, "max_document_characters_per_user", 24)
+    headers = auth_headers(client)
+    bots = [
+        client.post("/api/bots", headers=headers, json={"name": f"Base {index}"}).json()
+        for index in range(2)
+    ]
+
+    first = client.post(
+        f"/api/bots/{bots[0]['id']}/documents",
+        headers=headers,
+        files={"file": ("primeiro.txt", b"Conteudo permitido.", "text/plain")},
+    )
+    second = client.post(
+        f"/api/bots/{bots[1]['id']}/documents",
+        headers=headers,
+        files={"file": ("segundo.txt", b"Outro conteudo.", "text/plain")},
+    )
+
+    assert first.status_code == 201
+    assert second.status_code == 413
+
+
+def test_document_upload_enforces_per_bot_document_count(client, monkeypatch):
+    monkeypatch.setattr(settings, "max_documents_per_bot", 1)
+    headers = auth_headers(client)
+    bot = client.post("/api/bots", headers=headers, json={"name": "Base limitada"}).json()
+
+    first = client.post(
+        f"/api/bots/{bot['id']}/documents",
+        headers=headers,
+        files={"file": ("primeiro.txt", b"Conteudo permitido.", "text/plain")},
+    )
+    second = client.post(
+        f"/api/bots/{bot['id']}/documents",
+        headers=headers,
+        files={"file": ("segundo.txt", b"Outro conteudo.", "text/plain")},
+    )
+
+    assert first.status_code == 201
+    assert second.status_code == 409
+
+
+def test_document_upload_has_an_account_rate_limit(client, monkeypatch):
+    monkeypatch.setattr(settings, "document_upload_rate_limit_per_hour", 1)
+    headers = auth_headers(client)
+    bots = [
+        client.post("/api/bots", headers=headers, json={"name": f"Base {index}"}).json()
+        for index in range(2)
+    ]
+
+    first = client.post(
+        f"/api/bots/{bots[0]['id']}/documents",
+        headers=headers,
+        files={"file": ("primeiro.txt", b"Conteudo permitido.", "text/plain")},
+    )
+    second = client.post(
+        f"/api/bots/{bots[1]['id']}/documents",
+        headers=headers,
+        files={"file": ("segundo.txt", b"Outro conteudo.", "text/plain")},
+    )
+
+    assert first.status_code == 201
+    assert second.status_code == 429
+
+
+def test_document_upload_rejects_excessive_chunk_count(client, monkeypatch):
+    monkeypatch.setattr(settings, "max_document_chunks_per_upload", 1)
+    headers = auth_headers(client)
+    bot = client.post("/api/bots", headers=headers, json={"name": "Base"}).json()
+
+    response = client.post(
+        f"/api/bots/{bot['id']}/documents",
+        headers=headers,
+        files={"file": ("grande.txt", b"A" * 2000, "text/plain")},
+    )
+
+    assert response.status_code == 413
+    assert client.get(f"/api/bots/{bot['id']}/documents", headers=headers).json() == []
+
+
 def test_documents_are_private_to_the_bot_owner(client):
     owner_headers = auth_headers(client, "document-owner@example.com")
     other_headers = auth_headers(client, "document-other@example.com")

@@ -122,6 +122,8 @@ A API lê configurações do ambiente e de `backend/.env`. As opções disponív
 
 Além do limite de upload (`MAX_DOCUMENT_BYTES`, padrão de 5 MB), o texto extraído tem limite de `MAX_DOCUMENT_CHARACTERS` (padrão de 500.000 caracteres). Arquivos que ultrapassarem qualquer limite são rejeitados sem salvar conteúdo parcial.
 
+Uploads também têm limites acumulados por assistente e por conta, um limite de frequência por hora e um máximo de chunks por arquivo. Os padrões são 25 documentos e 2 milhões de caracteres por assistente, 100 documentos e 10 milhões de caracteres por conta, 10 uploads por hora e 256 chunks por arquivo. Ajuste os limites do proxy junto com `MAX_DOCUMENT_BYTES` se alterar o tamanho máximo do arquivo.
+
 O RAG combina ranking lexical local com embeddings da OpenAI quando `OPENAI_API_KEY` está configurado. Sem uma chave, a busca continua disponível usando recuperação lexical.
 
 As principais opções relacionadas ao chat e aos documentos são:
@@ -134,6 +136,12 @@ As principais opções relacionadas ao chat e aos documentos são:
 | `AI_MAX_OUTPUT_TOKENS` | `600` | Limite máximo de tokens de resposta |
 | `MAX_DOCUMENT_BYTES` | `5242880` | Tamanho máximo de upload |
 | `MAX_DOCUMENT_CHARACTERS` | `500000` | Tamanho máximo do texto extraído |
+| `MAX_DOCUMENTS_PER_BOT` | `25` | Máximo de documentos por assistente |
+| `MAX_DOCUMENT_CHARACTERS_PER_BOT` | `2000000` | Máximo acumulado de caracteres por assistente |
+| `MAX_DOCUMENTS_PER_USER` | `100` | Máximo de documentos por conta |
+| `MAX_DOCUMENT_CHARACTERS_PER_USER` | `10000000` | Máximo acumulado de caracteres por conta |
+| `MAX_DOCUMENT_CHUNKS_PER_UPLOAD` | `256` | Máximo de chunks criados por arquivo |
+| `DOCUMENT_UPLOAD_RATE_LIMIT_PER_HOUR` | `10` | Máximo de uploads por hora por conta e assistente |
 | `PUBLIC_CHAT_RATE_LIMIT_PER_MINUTE` | `20` | Limite de chat por IP |
 | `PUBLIC_CHAT_DAILY_LIMIT_PER_BOT` | `500` | Limite diário por assistente |
 | `RETENTION_DAYS` | `365` | Idade máxima usada pela limpeza de conversas |
@@ -164,6 +172,8 @@ npm run build
 ```
 
 O backend possui testes unitários e de integração para autenticação, privacidade entre assistentes, upload, extração de documentos, chat, rate limiting e avaliação automática do corpus RAG. O frontend possui testes de sessão e interface com Vitest e Testing Library.
+
+O teste PostgreSQL só é habilitado com `FLOWFORGE_TEST_DATABASE_URL` apontando para uma base PostgreSQL dedicada cujo nome termine em `_test`. Ele cria um schema temporário próprio e o remove ao final; não use uma base de produção para testes.
 
 O relatório de qualidade do corpus RAG pode ser executado com:
 
@@ -196,16 +206,17 @@ Para desenvolvimento local rápido, o lifespan ainda usa `create_all`. Em produ�
 Há uma configuração separada em [`docker-compose.staging.yml`](docker-compose.staging.yml):
 
 ```bash
+PUBLIC_HOST='painel.exemplo.com' \
+POSTGRES_PASSWORD='uma-senha-forte' \
 SECRET_KEY='uma-chave-secreta-com-pelo-menos-32-caracteres' \
-CORS_ORIGINS='https://painel.exemplo.com' \
 docker compose -f docker-compose.staging.yml up --build
 ```
 
-Defina também `OPENAI_API_KEY` e `VITE_API_URL` quando necessário.
+Configure o DNS de `PUBLIC_HOST` para o servidor e permita tráfego de entrada nas portas 80 e 443 para o Caddy obter e renovar o certificado TLS. O Compose executa migrações antes da API, usa PostgreSQL persistente e serve o build estático do painel por Nginx. Configure SMTP e `OPENAI_API_KEY` conforme necessário. Faça backup do volume PostgreSQL antes de atualizações.
 
 ### PostgreSQL
 
-Para iniciar a API, o painel e PostgreSQL 16:
+Para iniciar a API, o painel e PostgreSQL 16 em desenvolvimento local:
 
 ```bash
 POSTGRES_PASSWORD='senha-do-banco' \
@@ -214,7 +225,7 @@ CORS_ORIGINS='http://localhost:5173' \
 docker compose -f docker-compose.postgres.yml up --build
 ```
 
-Antes da implantação, execute as migrações:
+Esse Compose executa as migrações antes da API iniciar. Para executar migrações manualmente em outra implantação, use uma `DATABASE_URL` apontada para o banco correto:
 
 ```bash
 DATABASE_URL='postgresql+psycopg://usuario:senha@localhost:5432/flowforge' \

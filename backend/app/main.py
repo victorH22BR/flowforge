@@ -1,7 +1,9 @@
 from contextlib import asynccontextmanager
+import asyncio
 import json
 import logging
 from pathlib import Path
+import sys
 from time import perf_counter
 from urllib.parse import urlparse
 from datetime import datetime, timedelta, timezone
@@ -12,13 +14,14 @@ from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.concurrency import run_in_threadpool
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.ai import (
     AIProviderError,
     chunk_text,
-    embed_text,
+    embed_text_batch,
     generate_answer,
     hybrid_chunk_context,
 )
@@ -34,7 +37,14 @@ from app.auth import (
     send_mail,
 )
 from app.config import settings
-from app.documents import DocumentProcessingError, extract_document_text
+from app.documents import (
+    DocumentExtractionFailed,
+    DocumentProcessingError,
+    DocumentTextTooLarge,
+    DocumentUploadTooLarge,
+    EmptyDocumentContent,
+    extract_document_text,
+)
 from app.models import (
     Base,
     Chatbot,
@@ -66,7 +76,8 @@ from app.widget_page import WIDGET_HTML
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     settings.validate_deployment()
-    Base.metadata.create_all(bind=engine)
+    if settings.app_env.lower() != "production":
+        Base.metadata.create_all(bind=engine)
     yield
 
 
@@ -98,6 +109,53 @@ app.add_middleware(RequestLoggingMiddleware)
 
 _started_at = perf_counter()
 _status_counts: dict[str, int] = {"2xx": 0, "4xx": 0, "5xx": 0}
+_document_upload_semaphore = asyncio.Semaphore(2)
+
+
+async def extract_pdf_text_isolated(data: bytes) -> str:
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-m",
+        "app.pdf_worker",
+        str(settings.max_document_bytes),
+        str(settings.max_document_characters),
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout, _stderr = await asyncio.wait_for(process.communicate(data), timeout=15)
+    except asyncio.TimeoutError as exc:
+        try:
+            process.kill()
+        except ProcessLookupError:
+            pass
+        await process.communicate()
+        raise DocumentExtractionFailed(
+            "O processamento do PDF excedeu o tempo máximo permitido."
+        ) from exc
+
+    if process.returncode != 0:
+        raise DocumentExtractionFailed("Não foi possível extrair texto do PDF.")
+    try:
+        result = json.loads(stdout)
+    except (json.JSONDecodeError, TypeError, UnicodeDecodeError) as exc:
+        raise DocumentExtractionFailed("O processamento do PDF retornou uma resposta inválida.") from exc
+    if not isinstance(result, dict):
+        raise DocumentExtractionFailed("O processamento do PDF retornou uma resposta inválida.")
+    if "error" in result:
+        error_types = {
+            "DocumentUploadTooLarge": DocumentUploadTooLarge,
+            "DocumentTextTooLarge": DocumentTextTooLarge,
+            "EmptyDocumentContent": EmptyDocumentContent,
+            "DocumentExtractionFailed": DocumentExtractionFailed,
+        }
+        error_type = error_types.get(result["error"], DocumentExtractionFailed)
+        raise error_type(result.get("detail", "Não foi possível extrair texto do PDF."))
+    text = result.get("text")
+    if not isinstance(text, str):
+        raise DocumentExtractionFailed("O processamento do PDF retornou uma resposta inválida.")
+    return text
 
 
 def bot_output(bot: Chatbot) -> BotOut:
@@ -574,34 +632,91 @@ def delete_bot(bot_id: int, user: User = Depends(get_current_user), db: Session 
     db.commit()
 
 
-@app.post("/api/bots/{bot_id}/documents", status_code=201)
-async def upload_document(bot_id: int, file: UploadFile = File(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    bot = owned_bot(bot_id, user.id, db)
+async def persist_uploaded_document(
+    bot_id: int,
+    file: UploadFile,
+    user: User,
+    db: Session,
+) -> dict[str, int | str]:
+    # Serialize quota checks for the same account in PostgreSQL, so concurrent
+    # requests cannot all pass the cumulative limits before committing.
+    db.scalar(select(User.id).where(User.id == user.id).with_for_update())
+    bot = db.scalar(
+        select(Chatbot)
+        .where(Chatbot.id == bot_id, Chatbot.owner_id == user.id)
+        .with_for_update()
+    )
+    if not bot:
+        raise HTTPException(status_code=404, detail="Chatbot não encontrado")
+
     data = await file.read(settings.max_document_bytes + 1)
     filename = file.filename or "documento.txt"
+    is_pdf = filename.lower().endswith(".pdf") or file.content_type == "application/pdf"
     try:
-        text = extract_document_text(
-            filename=filename,
-            content_type=file.content_type,
-            data=data,
-            max_upload_bytes=settings.max_document_bytes,
-            max_text_characters=settings.max_document_characters,
-        )
+        if is_pdf:
+            text = await extract_pdf_text_isolated(data)
+        else:
+            text = await run_in_threadpool(
+                extract_document_text,
+                filename=filename,
+                content_type=file.content_type,
+                data=data,
+                max_upload_bytes=settings.max_document_bytes,
+                max_text_characters=settings.max_document_characters,
+            )
     except DocumentProcessingError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    chunk_list = chunk_text(text)
+    if len(chunk_list) > settings.max_document_chunks_per_upload:
+        raise HTTPException(
+            status_code=413,
+            detail=(
+                "O documento gera mais chunks do que o limite configurado "
+                f"({settings.max_document_chunks_per_upload})."
+            ),
+        )
+
+    bot_document_count = db.scalar(
+        select(func.count(KnowledgeDocument.id)).where(KnowledgeDocument.bot_id == bot_id)
+    ) or 0
+    bot_character_count = db.scalar(
+        select(func.coalesce(func.sum(func.length(KnowledgeDocument.content)), 0)).where(
+            KnowledgeDocument.bot_id == bot_id
+        )
+    ) or 0
+    user_document_count = db.scalar(
+        select(func.count(KnowledgeDocument.id))
+        .join(Chatbot, Chatbot.id == KnowledgeDocument.bot_id)
+        .where(Chatbot.owner_id == user.id)
+    ) or 0
+    user_character_count = db.scalar(
+        select(func.coalesce(func.sum(func.length(KnowledgeDocument.content)), 0))
+        .join(Chatbot, Chatbot.id == KnowledgeDocument.bot_id)
+        .where(Chatbot.owner_id == user.id)
+    ) or 0
+    if bot_document_count >= settings.max_documents_per_bot:
+        raise HTTPException(status_code=409, detail="O assistente atingiu o limite de documentos.")
+    if user_document_count >= settings.max_documents_per_user:
+        raise HTTPException(status_code=409, detail="A conta atingiu o limite de documentos.")
+    if bot_character_count + len(text) > settings.max_document_characters_per_bot:
+        raise HTTPException(status_code=413, detail="O assistente atingiu o limite total de conteúdo.")
+    if user_character_count + len(text) > settings.max_document_characters_per_user:
+        raise HTTPException(status_code=413, detail="A conta atingiu o limite total de conteúdo.")
 
     doc = KnowledgeDocument(bot_id=bot.id, name=filename[:255], content=text)
     db.add(doc)
     db.flush()
-    for position, chunk in enumerate(chunk_text(text)):
-        embedding: list[float] = []
-        if settings.openai_api_key:
-            try:
-                embedding = await embed_text(chunk)
-            except Exception:
-                logging.getLogger("flowforge.documents").exception(
-                    "Falha ao gerar embedding do documento; preservando chunk sem embedding"
-                )
+    embeddings: list[list[float]] = [[] for _ in chunk_list]
+    if settings.openai_api_key and chunk_list:
+        try:
+            embeddings = await embed_text_batch(chunk_list)
+        except Exception:
+            logging.getLogger("flowforge.documents").exception(
+                "Falha ao gerar embeddings do documento; preservando chunks sem embeddings"
+            )
+    for position, chunk in enumerate(chunk_list):
+        embedding = embeddings[position]
         db.add(
             DocumentChunk(
                 document_id=doc.id,
@@ -613,6 +728,30 @@ async def upload_document(bot_id: int, file: UploadFile = File(...), user: User 
     db.commit()
     db.refresh(doc)
     return {"id": doc.id, "name": doc.name}
+
+
+@app.post("/api/bots/{bot_id}/documents", status_code=201)
+async def upload_document(bot_id: int, file: UploadFile = File(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    bot = db.scalar(
+        select(Chatbot).where(Chatbot.id == bot_id, Chatbot.owner_id == user.id)
+    )
+    if not bot:
+        raise HTTPException(status_code=404, detail="Chatbot não encontrado")
+    consume_rate_limit(
+        db,
+        f"document-upload-user:{user.id}",
+        settings.document_upload_rate_limit_per_hour,
+        3600,
+    )
+    consume_rate_limit(
+        db,
+        f"document-upload-bot:{bot_id}",
+        settings.document_upload_rate_limit_per_hour,
+        3600,
+    )
+
+    async with _document_upload_semaphore:
+        return await persist_uploaded_document(bot_id, file, user, db)
 
 
 @app.delete("/api/bots/{bot_id}/documents/{document_id}", status_code=204)

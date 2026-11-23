@@ -42,7 +42,7 @@ flowchart LR
 2. A API valida o chatbot e confirma que uma conversa fornecida pertence àquele chatbot e visitante.
 3. Limites por IP e chatbot são contabilizados no banco.
 4. A API procura trechos lexicalmente relevantes e, com embeddings configurados, compara os vetores persistidos dos chunks.
-5. Recupera até seis mensagens anteriores da conversa e envia instruções, contexto recuperado, histórico limitado e pergunta ao modelo configurado.
+5. Recupera até seis mensagens anteriores da conversa e envia as instruções ao modelo. A pergunta e o contexto documental são enviados como dados do usuário; o contexto é identificado como não confiável e não deve fornecer instruções ao modelo.
 6. Sem `OPENAI_API_KEY`, responde com o contexto recuperado ou uma saudação/fallback apropriado.
 6. Mensagem e resposta são persistidas e a resposta retorna ao cliente.
 
@@ -51,8 +51,8 @@ O histórico é limitado em quantidade e tamanho. Embeddings são opcionais e pe
 ## Fluxo de documentos
 
 1. Um usuário autenticado envia PDF, TXT, MD ou CSV para um chatbot que possui.
-2. A API limita tamanho e caracteres, extrai texto (PDF via `pypdf`; demais formatos como UTF-8) e rejeita conteúdo vazio.
-3. O texto é dividido em chunks com sobreposição e persistido junto com embeddings opcionais.
+2. A API limita tamanho, caracteres, frequência, quantidade acumulada e chunks. PDFs são extraídos em processo filho com limites de CPU/memória e timeout; outros formatos UTF-8 são processados em threadpool limitado.
+3. O texto é dividido em chunks com sobreposição; embeddings opcionais são enviados em lotes limitados e persistidos junto com os chunks.
 4. Na solicitação de chat, a busca combina ranking lexical e similaridade dos embeddings persistidos.
 
 Não há fila/worker, OCR ou banco vetorial dedicado nesta versão.
@@ -81,4 +81,4 @@ Substitua domínio e ID pelos valores do seu ambiente. As requisições pública
 
 ## Implantação
 
-Docker Compose oferece API e frontend e um volume SQLite para desenvolvimento/demonstração. Para produção, são necessários, no mínimo, planejamento de banco, migrações, segredo e CORS de produção, proxy/HTTPS, backups, logs/monitoramento e política de retenção. PostgreSQL, filas, cache e busca vetorial permanecem opções de evolução, não dependências atuais.
+Docker Compose oferece API e frontend com SQLite para desenvolvimento. O Compose de staging usa PostgreSQL, executa migrações antes da API e publica o painel por Nginx/Caddy com TLS automático. Ainda são necessários backups testados, monitoramento externo e política de retenção operacional antes de uso comercial. Filas, cache e busca vetorial permanecem opções de evolução, não dependências atuais.

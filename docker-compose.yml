@@ -1,6 +1,8 @@
 services:
   api:
     build: ./backend
+    # Local SQLite volumes created by older runs may still be root-owned.
+    user: "0:0"
     environment:
       APP_ENV: ${APP_ENV:-development}
       DATABASE_URL: sqlite:////data/flowforge.db
@@ -16,6 +18,12 @@ services:
       OPENAI_EMBEDDING_MODEL: ${OPENAI_EMBEDDING_MODEL:-text-embedding-3-small}
       MAX_DOCUMENT_BYTES: ${MAX_DOCUMENT_BYTES:-5242880}
       MAX_DOCUMENT_CHARACTERS: ${MAX_DOCUMENT_CHARACTERS:-500000}
+      MAX_DOCUMENTS_PER_BOT: ${MAX_DOCUMENTS_PER_BOT:-25}
+      MAX_DOCUMENT_CHARACTERS_PER_BOT: ${MAX_DOCUMENT_CHARACTERS_PER_BOT:-2000000}
+      MAX_DOCUMENTS_PER_USER: ${MAX_DOCUMENTS_PER_USER:-100}
+      MAX_DOCUMENT_CHARACTERS_PER_USER: ${MAX_DOCUMENT_CHARACTERS_PER_USER:-10000000}
+      MAX_DOCUMENT_CHUNKS_PER_UPLOAD: ${MAX_DOCUMENT_CHUNKS_PER_UPLOAD:-256}
+      DOCUMENT_UPLOAD_RATE_LIMIT_PER_HOUR: ${DOCUMENT_UPLOAD_RATE_LIMIT_PER_HOUR:-10}
       RETENTION_DAYS: ${RETENTION_DAYS:-365}
       APP_PUBLIC_URL: ${APP_PUBLIC_URL:-http://localhost:8000}
       SMTP_HOST: ${SMTP_HOST:-}
@@ -28,9 +36,11 @@ services:
     ports:
       - "8000:8000"
   web:
-    build: ./frontend
+    build:
+      context: ./frontend
+      target: development
     environment:
-      VITE_API_URL: http://localhost:8000
+      VITE_DEV_API_TARGET: http://api:8000
     ports:
       - "5173:5173"
     depends_on:

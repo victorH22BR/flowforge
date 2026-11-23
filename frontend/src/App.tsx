@@ -22,7 +22,7 @@ type DocumentItem = {
   created_at: string
 }
 
-const API = import.meta.env.VITE_API_URL || 'http://localhost:8000'
+const API = import.meta.env.VITE_API_URL ?? ''
 
 class ApiError extends Error {
   constructor(
@@ -832,7 +832,7 @@ export default function App() {
                 <p className="muted">
                   Adicione este trecho antes do fechamento da tag <code>&lt;/body&gt;</code>. O widget do FlowForge estará disponível para seus visitantes.
                 </p>
-                <pre>{`<script src="${API}/widget.js" data-bot-id="${selected.id}" defer></script>`}</pre>
+                <pre>{`<script src="${API || window.location.origin}/widget.js" data-bot-id="${selected.id}" defer></script>`}</pre>
                 <p className="muted">O widget pode ser testado após iniciar a API. Configure a URL pública da API em VITE_API_URL.</p>
 
                 <div className="publish-checklist">

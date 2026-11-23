@@ -1,31 +1,132 @@
 services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-flowforge}
+      POSTGRES_USER: ${POSTGRES_USER:-flowforge}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD}
+    volumes:
+      - flowforge_staging_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-flowforge} -d ${POSTGRES_DB:-flowforge}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    mem_limit: 1g
+    cpus: "1.0"
+    networks:
+      - database
+
+  migrate:
+    build: ./backend
+    command: ["alembic", "-c", "alembic.ini", "upgrade", "head"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-flowforge}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-flowforge}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+    networks:
+      - database
+
   api:
     build: ./backend
+    command:
+      ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips=*"]
     environment:
       APP_ENV: production
-      DATABASE_URL: sqlite:////data/flowforge.db
-      SECRET_KEY: ${SECRET_KEY}
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-flowforge}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-flowforge}
+      SECRET_KEY: ${SECRET_KEY:?Defina SECRET_KEY}
+      CORS_ORIGINS: https://${PUBLIC_HOST:?Defina PUBLIC_HOST}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
       OPENAI_EMBEDDING_MODEL: ${OPENAI_EMBEDDING_MODEL:-text-embedding-3-small}
       AUTH_RATE_LIMIT_PER_MINUTE: ${AUTH_RATE_LIMIT_PER_MINUTE:-10}
       PUBLIC_CHAT_RATE_LIMIT_PER_MINUTE: ${PUBLIC_CHAT_RATE_LIMIT_PER_MINUTE:-20}
       PUBLIC_CHAT_DAILY_LIMIT_PER_BOT: ${PUBLIC_CHAT_DAILY_LIMIT_PER_BOT:-500}
-      AI_MAX_OUTPUT_TOKENS: ${AI_MAX_OUTPUT_TOKENS:-600}
+      WIDGET_CAPABILITY_PER_MINUTE: ${WIDGET_CAPABILITY_PER_MINUTE:-60}
+      DOCUMENT_UPLOAD_RATE_LIMIT_PER_HOUR: ${DOCUMENT_UPLOAD_RATE_LIMIT_PER_HOUR:-10}
       MAX_DOCUMENT_BYTES: ${MAX_DOCUMENT_BYTES:-5242880}
       MAX_DOCUMENT_CHARACTERS: ${MAX_DOCUMENT_CHARACTERS:-500000}
-    volumes:
-      - flowforge_staging_data:/data
-    ports:
-      - "${API_PORT:-8000}:8000"
-  web:
-    build: ./frontend
-    environment:
-      VITE_API_URL: ${VITE_API_URL:-http://localhost:8000}
-    ports:
-      - "${WEB_PORT:-5173}:5173"
+      MAX_DOCUMENTS_PER_BOT: ${MAX_DOCUMENTS_PER_BOT:-25}
+      MAX_DOCUMENT_CHARACTERS_PER_BOT: ${MAX_DOCUMENT_CHARACTERS_PER_BOT:-2000000}
+      MAX_DOCUMENTS_PER_USER: ${MAX_DOCUMENTS_PER_USER:-100}
+      MAX_DOCUMENT_CHARACTERS_PER_USER: ${MAX_DOCUMENT_CHARACTERS_PER_USER:-10000000}
+      MAX_DOCUMENT_CHUNKS_PER_UPLOAD: ${MAX_DOCUMENT_CHUNKS_PER_UPLOAD:-256}
+      AI_MAX_OUTPUT_TOKENS: ${AI_MAX_OUTPUT_TOKENS:-600}
+      RETENTION_DAYS: ${RETENTION_DAYS:-365}
+      APP_PUBLIC_URL: https://${PUBLIC_HOST}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-no-reply@flowforge.local}
     depends_on:
-      - api
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    restart: unless-stopped
+    mem_limit: 1g
+    cpus: "1.0"
+    networks:
+      - application
+      - database
+
+  web:
+    build:
+      context: ./frontend
+      target: production
+      args:
+        VITE_API_URL: ${VITE_API_URL:-}
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    mem_limit: 256m
+    cpus: "0.5"
+    networks:
+      - public
+      - application
+
+  edge:
+    image: caddy:2-alpine
+    environment:
+      PUBLIC_HOST: ${PUBLIC_HOST:?Defina PUBLIC_HOST}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - flowforge_caddy_data:/data
+      - flowforge_caddy_config:/config
+    depends_on:
+      web:
+        condition: service_healthy
+    restart: unless-stopped
+    mem_limit: 256m
+    cpus: "0.5"
+    networks:
+      - public
+
 volumes:
-  flowforge_staging_data:
+  flowforge_staging_postgres_data:
+  flowforge_caddy_data:
+  flowforge_caddy_config:
+
+networks:
+  public:
+  application:
+  database:
+    internal: true
