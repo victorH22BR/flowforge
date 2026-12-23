@@ -1,97 +1,96 @@
 <p align="center">
-  <img src="assets/banner.svg" alt="FlowForge — plataforma para criar assistentes de atendimento" width="100%">
+  <img src="assets/banner.svg" alt="FlowForge — a platform for building customer support assistants" width="100%">
 </p>
 
 <p align="center">
-  <a href="https://github.com/victor-dar/flowforge/actions/workflows/ci.yml"><img src="https://github.com/victor-dar/flowforge/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <img src="https://img.shields.io/badge/status-MVP%20em%20desenvolvimento-6d5dfc" alt="MVP em desenvolvimento">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/licen%C3%A7a-MIT-22a06b" alt="Licença MIT"></a>
+  <a href="https://github.com/victorH22BR/flowforge/actions/workflows/ci.yml"><img src="https://github.com/victorH22BR/flowforge/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <img src="https://img.shields.io/badge/status-MVP%20in%20development-6d5dfc" alt="MVP in development">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-22a06b" alt="MIT License"></a>
 </p>
 
 <p align="center">
-  <strong>Crie assistentes de atendimento, ensine com seus documentos e publique no seu site.</strong>
+  <strong>Build support assistants, teach them with your documents, and publish them on your website.</strong>
 </p>
 
 <p align="center">
-  <a href="#sobre-o-projeto">Sobre</a> ·
-  <a href="#funcionalidades">Funcionalidades</a> ·
-  <a href="#início-rápido">Início rápido</a> ·
-  <a href="docs/GUIA_USUARIO.md">Guia do usuário</a> ·
+  <a href="#about-the-project">About</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="docs/GUIA_USUARIO.md">User guide</a> ·
   <a href="docs/API.md">API</a>
 </p>
 
-## Sobre o projeto
+## About the project
 
-FlowForge é um projeto open source em estágio de MVP para configurar chatbots de atendimento com informações de um negócio e incorporá-los em sites. O repositório contém um painel web em React e TypeScript, uma API em FastAPI e um widget JavaScript.
+FlowForge is an open source, MVP-stage project for configuring customer support chatbots with a business's information and embedding them in websites. The repository contains a web dashboard built with React and TypeScript, a FastAPI backend, and a JavaScript widget.
 
-> **Estado:** funcional para desenvolvimento e demonstração; ainda não recomendado como serviço SaaS de produção. Há busca lexical indexada e reordenação semântica opcional, jobs de embeddings persistidos no banco, exportação paginada e retenção automática. Backups, observabilidade externa e controles operacionais ainda precisam ser validados para produção.
+> **Status:** functional for development and staging; not yet recommended as a production SaaS service. Search combines lexical results with optional OpenAI embeddings, the default storage is SQLite (PostgreSQL supported), and operational and privacy features still need to evolve for production readiness.
 
-## Funcionalidades
+## Features
 
-- Cadastro, login e gerenciamento isolado de assistentes por usuário.
-- Configuração de nome, empresa, instruções, mensagem inicial e cor.
-- Upload de documentos PDF, TXT, MD e CSV, com limites configuráveis de tamanho e caracteres.
-- Persistência de documentos, conversas e mensagens por assistente.
-- Busca híbrida: recuperação lexical local e embeddings opcionais da OpenAI.
-- Chunking persistente e histórico limitado nas conversas enviadas ao modelo.
-- Domínios autorizados configuráveis por assistente para o widget público.
-- Gerenciamento visual de documentos com metadados, estados de upload e exclusão.
-- Checklist de publicação e interface responsiva para desktop e dispositivos móveis.
-- Respostas diferentes para saudações e perguntas sem contexto no modo sem provedor de IA.
-- Teste de conversa no painel e histórico acessível pela API.
-- Widget incorporável em sites por meio de um snippet JavaScript.
-- Integração opcional com uma API compatível com OpenAI.
-- Limites de requisição para autenticação e chat público.
-- Logs estruturados de requisições e endpoint interno de métricas.
-- Migrações Alembic e configuração de ambiente de staging.
-- Jobs duráveis de embeddings sem serviço de fila adicional; o estado de indexação aparece no painel.
-- Exportação por páginas, histórico paginado de mensagens e limpeza automática de conversas expiradas em produção.
-- Suíte de testes backend e frontend integrada ao CI.
+- Sign-up, login, and per-user isolated chatbot management.
+- Configuration of name, company, instructions, welcome message, and theme color.
+- Document upload for PDF, TXT, MD, and CSV, with configurable size and character limits.
+- Persistence of documents, conversations, and messages per chatbot.
+- Hybrid search: local lexical retrieval and optional OpenAI embeddings.
+- Limited conversation history (up to 6 previous messages, 1,000 characters each) sent to the model.
+- Per-chatbot configurable allowed domains for the public widget.
+- Visual document management with metadata, upload states, and deletion.
+- Publishing workflow with status, preview, embed snippet, and copy-to-clipboard.
+- Responsive interface for desktop and mobile devices.
+- Different responses for greetings and out-of-context questions when no AI provider is configured.
+- Conversation testing in the Playground (ephemeral — not persisted) and conversation history in the dashboard (persisted from public widget).
+- Embeddable widget for websites via a JavaScript snippet.
+- Optional integration with an OpenAI-compatible API for response generation and embeddings.
+- Rate limits for authentication, public chat, and widget capability requests.
+- Structured request logs and an internal metrics endpoint.
+- Alembic migrations and a staging environment configuration.
+- Backend and frontend test suites integrated into CI.
 
-Sem chave de IA, o chat usa recuperação lexical, responde a saudações diretamente e apresenta os trechos encontrados ou informa que não encontrou contexto suficiente. Com `OPENAI_API_KEY`, o RAG pode combinar resultados lexicais com embeddings do modelo configurado. Se o provedor de embeddings falhar, a busca lexical continua como fallback.
+Without an AI key, the chat uses lexical retrieval, answers greetings directly, and either shows the passages it found or says it did not find enough context. With `OPENAI_API_KEY`, RAG can combine lexical results with embeddings from the configured model. If the embeddings provider fails, lexical search continues as a fallback.
 
 ## Interface
 
 <p align="center">
-  <img src="assets/screenshots/dashboard.png" alt="Visão geral do painel FlowForge" width="82%">
+  <img src="assets/screenshots/dashboard.png" alt="FlowForge dashboard overview" width="82%">
 </p>
 <p align="center">
-  <sub>Painel em estado inicial, sem dados de usuário.</sub>
+  <sub>Dashboard in its initial state, with no user data.</sub>
 </p>
 
 <details>
-  <summary>Ver tela de acesso</summary>
+  <summary>View login screen</summary>
   <p align="center">
-    <img src="assets/screenshots/login.png" alt="Tela de acesso do FlowForge" width="65%">
+    <img src="assets/screenshots/login.png" alt="FlowForge login screen" width="65%">
   </p>
 </details>
 
-## Início rápido
+## Quick start
 
-### Com Docker Compose
+### With Docker Compose
 
-Requer Docker Engine e Docker Compose:
+Requires Docker Engine and Docker Compose:
 
 ```bash
 docker compose up --build
 ```
 
-Após a inicialização:
+After startup:
 
-| Serviço | Endereço |
+| Service | Address |
 |---|---|
-| Painel | <http://localhost:5173> |
+| Dashboard | <http://localhost:5173> |
 | API | <http://localhost:8000> |
-| Documentação interativa | <http://localhost:8000/docs> |
-| Verificação de saúde | <http://localhost:8000/health> |
+| Interactive documentation | <http://localhost:8000/docs> |
+| Health check | <http://localhost:8000/health> |
 
-O Compose usa SQLite e persiste os dados no volume `flowforge_data`. Para usar um provedor de IA, configure `OPENAI_API_KEY` no ambiente antes de iniciar os serviços.
+Compose uses SQLite and persists data in the `flowforge_data` volume. To use an AI provider, set `OPENAI_API_KEY` in your environment before starting the services.
 
-### Execução local
+### Local setup
 
-Requer Python 3.11 ou superior, Node.js 22 e npm.
+Requires Python 3.11 or higher, Node.js 22, and npm.
 
-**1. Inicie a API:**
+**1. Start the API:**
 
 ```bash
 cd backend
@@ -102,7 +101,7 @@ cp .env.example .env
 uvicorn app.main:app --reload
 ```
 
-**2. Em outro terminal, inicie o painel:**
+**2. In another terminal, start the dashboard:**
 
 ```bash
 cd frontend
@@ -110,52 +109,51 @@ npm ci
 npm run dev
 ```
 
-O painel usa `http://localhost:8000` como URL padrão da API. Para apontar a outro endereço, defina `VITE_API_URL` antes de iniciar o Vite ou gerar o build.
+The dashboard uses `http://localhost:8000` as the default API URL. To point it to a different address, set `VITE_API_URL` before starting Vite or generating the build.
 
-Se o painel abrir por `127.0.0.1:5173` ou pelo endereço da rede local, configure essas origens em `CORS_ORIGINS`:
+If the dashboard is opened via `127.0.0.1:5173` or a local network address, configure those origins in `CORS_ORIGINS`:
 
 ```bash
 export CORS_ORIGINS='http://localhost:5173,http://127.0.0.1:5173,http://192.168.15.8:5173'
 ```
 
-## Configuração
+## Configuration
 
-A API lê configurações do ambiente e de `backend/.env`. As opções disponíveis e seus valores padrão estão em [`backend/.env.example`](backend/.env.example).
+The API reads settings from the environment and from `backend/.env`. The available options and their default values are in [`backend/.env.example`](backend/.env.example).
 
-Além do limite de upload (`MAX_DOCUMENT_BYTES`, padrão de 5 MB), o texto extraído tem limite de `MAX_DOCUMENT_CHARACTERS` (padrão de 500.000 caracteres). Arquivos que ultrapassarem qualquer limite são rejeitados sem salvar conteúdo parcial.
+In addition to the upload size limit (`MAX_DOCUMENT_BYTES`, default 5 MB), the extracted text is limited by `MAX_DOCUMENT_CHARACTERS` (default 500,000 characters). Files that exceed either limit are rejected without saving partial content.
 
-Uploads também têm limites acumulados por assistente e por conta, um limite de frequência por hora e um máximo de chunks por arquivo. Os padrões são 25 documentos e 2 milhões de caracteres por assistente, 100 documentos e 10 milhões de caracteres por conta, 10 uploads por hora e 256 chunks por arquivo. Ajuste os limites do proxy junto com `MAX_DOCUMENT_BYTES` se alterar o tamanho máximo do arquivo.
+RAG combines local lexical ranking with OpenAI embeddings when `OPENAI_API_KEY` is configured. Without a key, search remains available using lexical retrieval.
 
-O RAG combina ranking lexical local com embeddings da OpenAI quando `OPENAI_API_KEY` está configurado. Sem uma chave, a busca continua disponível usando recuperação lexical.
+The main options related to chat and documents are:
 
-As principais opções relacionadas ao chat e aos documentos são:
-
-| Variável | Padrão | Uso |
+| Variable | Default | Purpose |
 |---|---:|---|
-| `OPENAI_API_KEY` | vazio | Ativa geração de resposta pelo provedor compatível |
-| `OPENAI_MODEL` | `gpt-4o-mini` | Modelo usado para respostas |
-| `OPENAI_EMBEDDING_MODEL` | `text-embedding-3-small` | Modelo usado para embeddings |
-| `AI_MAX_OUTPUT_TOKENS` | `600` | Limite máximo de tokens de resposta |
-| `MAX_DOCUMENT_BYTES` | `5242880` | Tamanho máximo de upload |
-| `MAX_DOCUMENT_CHARACTERS` | `500000` | Tamanho máximo do texto extraído |
-| `MAX_DOCUMENTS_PER_BOT` | `25` | Máximo de documentos por assistente |
-| `MAX_DOCUMENT_CHARACTERS_PER_BOT` | `2000000` | Máximo acumulado de caracteres por assistente |
-| `MAX_DOCUMENTS_PER_USER` | `100` | Máximo de documentos por conta |
-| `MAX_DOCUMENT_CHARACTERS_PER_USER` | `10000000` | Máximo acumulado de caracteres por conta |
-| `MAX_DOCUMENT_CHUNKS_PER_UPLOAD` | `256` | Máximo de chunks criados por arquivo |
-| `DOCUMENT_UPLOAD_RATE_LIMIT_PER_HOUR` | `10` | Máximo de uploads por hora por conta e assistente |
-| `PUBLIC_CHAT_RATE_LIMIT_PER_MINUTE` | `20` | Limite de chat por IP |
-| `PUBLIC_CHAT_DAILY_LIMIT_PER_BOT` | `500` | Limite diário por assistente |
-| `RETENTION_DAYS` | `365` | Idade máxima usada pela limpeza de conversas |
-| `SMTP_HOST` | vazio | Servidor SMTP opcional para e-mail |
-| `SMTP_PORT` | `587` | Porta SMTP |
-| `SMTP_USER` | vazio | Usuário SMTP opcional |
-| `SMTP_PASSWORD` | vazio | Senha SMTP opcional |
-| `SMTP_FROM` | `no-reply@flowforge.local` | Remetente dos e-mails |
+| `OPENAI_API_KEY` | empty | Enables response generation through the compatible provider |
+| `OPENAI_MODEL` | `gpt-4o-mini` | Model used for responses |
+| `OPENAI_EMBEDDING_MODEL` | `text-embedding-3-small` | Model used for embeddings |
+| `AI_MAX_OUTPUT_TOKENS` | `600` | Maximum response token limit |
+| `MAX_DOCUMENT_BYTES` | `5242880` | Maximum upload size |
+| `MAX_DOCUMENT_CHARACTERS` | `500000` | Maximum extracted text size |
+| `PUBLIC_CHAT_RATE_LIMIT_PER_MINUTE` | `20` | Chat limit per IP |
+| `PUBLIC_CHAT_DAILY_LIMIT_PER_BOT` | `500` | Daily limit per chatbot |
+| `RETENTION_DAYS` | `365` | Maximum age used by conversation cleanup |
+| `SMTP_HOST` | empty | Optional SMTP server for email |
+| `SMTP_PORT` | `587` | SMTP port |
+| `SMTP_USER` | empty | Optional SMTP user |
+| `SMTP_PASSWORD` | empty | Optional SMTP password |
+| `SMTP_FROM` | `no-reply@flowforge.local` | Email sender address |
 
-Para produção, use `APP_ENV=production`, configure uma `SECRET_KEY` aleatória e exclusiva com pelo menos 32 caracteres, defina origens explícitas em `CORS_ORIGINS` e termine TLS em um proxy/ingress confiável. Não use a chave padrão do Compose. Consulte [Segurança e privacidade](docs/SEGURANCA.md) antes de expor a aplicação.
+Additional configuration options (see `.env.example` for the complete list):
+- `API_BASE_URL` — Base URL used for generating the widget embed snippet (default: `http://localhost:8000`)
+- `CORS_ORIGINS` — Comma-separated allowed origins for the dashboard
+- `SECRET_KEY` — Secret for signing cookies and tokens (min 32 chars; **must** be set uniquely in production)
+- `APP_ENV` — Set to `production` to enable Secure cookies and other production defaults
+- `DATABASE_URL` — Connection string (defaults to SQLite `sqlite:///./flowforge.db`)
 
-## Testes
+For production, use `APP_ENV=production`, set a random, unique `SECRET_KEY` of at least 32 characters, define explicit origins in `CORS_ORIGINS`, and terminate TLS at a trusted proxy/ingress. Do not use the default Compose key. See [Security and privacy](docs/SEGURANCA.md) before exposing the application.
+
+## Tests
 
 ```bash
 # Backend
@@ -164,7 +162,7 @@ pip install -r requirements.txt
 pytest -q
 ```
 
-Em outro terminal, a partir da raiz do repositório:
+In another terminal, from the repository root:
 
 ```bash
 cd frontend
@@ -173,113 +171,116 @@ npm test
 npm run build
 ```
 
-O backend possui testes unitários e de integração para autenticação, privacidade entre assistentes, upload, extração de documentos, chat, rate limiting e avaliação automática do corpus RAG. O frontend possui testes de sessão e interface com Vitest e Testing Library.
+The backend has unit and integration tests for authentication, privacy between chatbots, upload, document extraction, chat, rate limiting, and automated evaluation of the RAG corpus. The frontend has session and interface tests using Vitest and Testing Library.
 
-O teste PostgreSQL só é habilitado com `FLOWFORGE_TEST_DATABASE_URL` apontando para uma base PostgreSQL dedicada cujo nome termine em `_test`. Ele cria um schema temporário próprio e o remove ao final; não use uma base de produção para testes.
-
-O relatório de qualidade do corpus RAG pode ser executado com:
+The RAG corpus quality report can be run with:
 
 ```bash
 cd backend
 python -m app.rag_eval
 ```
 
-O CI executa os testes do backend com Python 3.12, os testes e o build do frontend com Node.js 22 em pushes e pull requests.
+CI runs the backend tests with Python 3.12, and the frontend tests and build with Node.js 22, on pushes and pull requests.
 
-### Migrações do banco
+### Database migrations
 
-O projeto inclui configuração inicial do Alembic:
+The project includes an initial Alembic configuration:
 
 ```bash
 cd backend
 alembic -c ../alembic.ini upgrade head
 ```
 
-Para criar uma nova revisão após alterações nos modelos:
+To create a new revision after model changes:
 
 ```bash
-alembic -c ../alembic.ini revision --autogenerate -m "descricao da mudanca"
+alembic -c ../alembic.ini revision --autogenerate -m "change description"
 ```
 
-No desenvolvimento, o lifespan aplica migrações Alembic; bancos legados sem versão são validados antes de avançar, e esquemas desconhecidos exigem backup e migração manual. Em produção, o serviço `migrate` executa Alembic antes de iniciar a API.
+For quick local development, the lifespan still uses `create_all`. In production, use Alembic migrations instead of relying only on automatic creation.
 
-### Ambiente de staging
+### Staging environment
 
-Há uma configuração separada em [`docker-compose.staging.yml`](docker-compose.staging.yml):
+There is a separate configuration in [`docker-compose.staging.yml`](docker-compose.staging.yml):
 
 ```bash
-PUBLIC_HOST='painel.exemplo.com' \
-POSTGRES_PASSWORD='uma-senha-forte' \
-SECRET_KEY='uma-chave-secreta-com-pelo-menos-32-caracteres' \
+SECRET_KEY='a-secret-key-with-at-least-32-characters' \
+CORS_ORIGINS='https://dashboard.example.com' \
 docker compose -f docker-compose.staging.yml up --build
 ```
 
-Configure o DNS de `PUBLIC_HOST` para o servidor e permita tráfego de entrada nas portas 80 e 443 para o Caddy obter e renovar o certificado TLS. O Compose executa migrações antes da API, usa PostgreSQL persistente e serve o build estático do painel por Nginx. Configure SMTP e `OPENAI_API_KEY` conforme necessário. Faça backup do volume PostgreSQL antes de atualizações.
+Also set `OPENAI_API_KEY` and `VITE_API_URL` when needed.
+
+The staging compose file runs migrations before the API starts, uses PostgreSQL, and serves the static dashboard build via Nginx. Configure `PUBLIC_HOST` DNS to the server and allow inbound traffic on ports 80/443 for Caddy to obtain and renew TLS certificates.
 
 ### PostgreSQL
 
-Para iniciar a API, o painel e PostgreSQL 16 em desenvolvimento local:
+To start the API, the dashboard, and PostgreSQL 16:
 
 ```bash
-POSTGRES_PASSWORD='senha-do-banco' \
-SECRET_KEY='uma-chave-secreta-com-pelo-menos-32-caracteres' \
+POSTGRES_PASSWORD='database-password' \
+SECRET_KEY='a-secret-key-with-at-least-32-characters' \
 CORS_ORIGINS='http://localhost:5173' \
 docker compose -f docker-compose.postgres.yml up --build
 ```
 
-Esse Compose executa as migrações antes da API iniciar. Para executar migrações manualmente em outra implantação, use uma `DATABASE_URL` apontada para o banco correto:
+Before deploying, run the migrations:
 
 ```bash
-DATABASE_URL='postgresql+psycopg://usuario:senha@localhost:5432/flowforge' \
+DATABASE_URL='postgresql+psycopg://user:password@localhost:5432/flowforge' \
 alembic -c alembic.ini upgrade head
 ```
 
-### Dados de exemplo
+**Note:** The PostgreSQL setup does **not** currently include the `pgvector` extension. Embeddings are stored in standard tables and similarity search is performed via application-level cosine similarity (not a native vector index).
 
-Há um conjunto pronto para testar um assistente de cafeteria em [`docs/exemplos/cafe-salvador/`](docs/exemplos/cafe-salvador/):
+### Sample data
 
-- `cardapio.txt`: bebidas, comidas, adicionais e formas de pagamento
-- `horario-local.txt`: horários e endereço
-- `politicas.txt`: cancelamento, troca e reembolso
+A ready-made dataset for testing a coffee shop assistant is available in [`docs/exemplos/cafe-salvador/`](docs/exemplos/cafe-salvador/):
 
-Esses arquivos podem ser enviados pela aba **Base de conhecimento** e testados pela aba **Testar assistente**.
+- `cardapio.txt`: drinks, food, add-ons, and payment methods
+- `horario-local.txt`: opening hours and address
+- `politicas.txt`: cancellation, exchange, and refund policies
 
-## Observabilidade
+These files can be uploaded through the **Knowledge base** tab and tested in the **Playground** tab.
 
-A API registra em JSON o método, caminho, status e duração das requisições. Contagens operacionais ficam disponíveis somente para usuários autenticados em `GET /api/metrics` e `GET /metrics`.
+## Observability
 
-Esse endpoint não substitui métricas, rastreamento distribuído ou monitoramento de erros em produção.
+The API logs the method, path, status, and duration of requests in JSON. Operational counts are available only to authenticated users at `GET /api/metrics` and `GET /metrics`.
 
-## Limitações atuais
+This endpoint is not a substitute for metrics, distributed tracing, or error monitoring in production.
 
-- Embeddings opcionais dependem de um provedor externo; não há OCR ou banco vetorial persistente.
-- O painel usa exclusivamente cookie `HttpOnly` com `Secure` e `SameSite=Lax` em produção. Bearer permanece aceita apenas para compatibilidade da API.
-- O widget pode restringir origens por assistente, mas a lista não substitui HTTPS e controles de segurança adicionais.
-- A allowlist do widget limita o uso público por domínio, mas não autentica visitantes e não substitui autenticação ou mitigação de abuso.
-- Indexação de embeddings usa worker persistente no banco, sem fila externa; não há OCR nem recuperação vetorial independente da busca lexical.
-- SQLite é o banco padrão. PostgreSQL tem configuração de staging, mas migrações e carga concorrente precisam de validação no ambiente de destino.
-- Envio de e-mail requer SMTP; MFA, cobrança e métricas financeiras de uso não existem.
-- Retenção, exportação e exclusão estão disponíveis; ainda precisam ser integradas a controles operacionais e requisitos de privacidade de cada implantação.
-- O modelo recebe até seis mensagens anteriores da conversa, com limite de 1.000 caracteres por mensagem.
+## Current limitations
 
-Essas limitações e os próximos passos estão detalhados em [Escopo](docs/ESCOPO.md) e [Roadmap](docs/ROADMAP.md).
+- Optional embeddings depend on an external provider; there is no OCR or persistent vector database (embeddings stored in standard SQL tables).
+- The dashboard uses an `HttpOnly` cookie exclusively, with `Secure` and `SameSite=Lax` in production. Bearer tokens remain accepted only for API compatibility.
+- The widget can restrict origins per chatbot, but the list does not replace HTTPS and additional security controls.
+- The widget allowlist limits public use by domain, but it does not authenticate visitors and does not replace authentication or abuse mitigation.
+- No queue/worker for processing large documents; embedding generation runs inline.
+- SQLite as the default database; concurrent load and production operation have not been validated.
+- No email confirmation, password recovery, billing, or complete usage metrics.
+- Data retention, export, and deletion policies still need to be defined.
+- The model receives up to six previous messages from the conversation, with a limit of 1,000 characters per message.
+- No distributed rate limiting (Redis-backed), production backups, or production observability stack.
+- No native pgvector index in PostgreSQL (vector similarity is computed in application code).
 
-## Documentação
+These limitations and the next steps are detailed in [Scope](docs/ESCOPO.md) and [Roadmap](docs/ROADMAP.md).
 
-| Documento | Conteúdo |
+## Documentation
+
+| Document | Contents |
 |---|---|
-| [Guia do usuário](docs/GUIA_USUARIO.md) | Cadastro, configuração, documentos, testes e publicação |
-| [Referência da API](docs/API.md) | Endpoints, autenticação e exemplos |
-| [Arquitetura](docs/ARQUITETURA.md) | Componentes e fluxos atualmente implementados |
-| [Escopo](docs/ESCOPO.md) | Estado das funcionalidades e objetivos do MVP |
-| [Roadmap](docs/ROADMAP.md) | Evoluções planejadas |
-| [Segurança e privacidade](docs/SEGURANCA.md) | Controles, configuração e lacunas conhecidas |
-| [Contribuição](CONTRIBUTING.md) | Ambiente, validações e fluxo de pull request |
+| [User guide](docs/GUIA_USUARIO.md) | Sign-up, configuration, documents, testing, and publishing |
+| [API reference](docs/API.md) | Endpoints, authentication, and examples |
+| [Architecture](docs/ARQUITETURA.md) | Components and flows currently implemented |
+| [Scope](docs/ESCOPO.md) | Feature status and MVP goals |
+| [Roadmap](docs/ROADMAP.md) | Planned improvements |
+| [Security and privacy](docs/SEGURANCA.md) | Controls, configuration, and known gaps |
+| [Contributing](CONTRIBUTING.md) | Environment, validations, and pull request workflow |
 
-## Contribuições
+## Contributing
 
-Relatos, sugestões e pull requests são bem-vindos. Para mudanças maiores, abra uma issue para discutir a proposta antes de começar. Consulte [`CONTRIBUTING.md`](CONTRIBUTING.md) para instruções.
+Reports, suggestions, and pull requests are welcome. For larger changes, please open an issue to discuss the proposal before starting. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for instructions.
 
-## Licença
+## License
 
-Distribuído sob a licença [MIT](LICENSE).
+Distributed under the [MIT](LICENSE) license.
