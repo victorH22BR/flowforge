@@ -2,6 +2,7 @@ import base64
 import binascii
 import hashlib
 import hmac
+import logging
 import secrets
 import smtplib
 from email.message import EmailMessage
@@ -61,10 +62,11 @@ def verify_password(password: str, stored: str) -> bool:
     return hmac.compare_digest(candidate, expected)
 
 
-def create_token(user_id: int) -> str:
+def create_token(user_id: int, token_version: int = 0) -> str:
     return jwt.encode(
         {
             "sub": str(user_id),
+            "ver": token_version,
             "exp": datetime.now(timezone.utc) + timedelta(minutes=settings.access_token_minutes),
         },
         settings.secret_key,
@@ -72,19 +74,23 @@ def create_token(user_id: int) -> str:
     )
 
 
-def create_action_token(user_id: int, purpose: str, minutes: int) -> str:
-    return jwt.encode(
-        {
-            "sub": str(user_id),
-            "purpose": purpose,
-            "exp": datetime.now(timezone.utc) + timedelta(minutes=minutes),
-        },
-        settings.secret_key,
-        algorithm="HS256",
-    )
+def create_action_token(
+    user_id: int,
+    purpose: str,
+    minutes: int,
+    token_version: int | None = None,
+) -> str:
+    claims = {
+        "sub": str(user_id),
+        "purpose": purpose,
+        "exp": datetime.now(timezone.utc) + timedelta(minutes=minutes),
+    }
+    if token_version is not None:
+        claims["ver"] = token_version
+    return jwt.encode(claims, settings.secret_key, algorithm="HS256")
 
 
-def decode_action_token(token: str, purpose: str) -> int:
+def _decode_action_claims(token: str, purpose: str) -> dict:
     claims = jwt.decode(
         token,
         settings.secret_key,
@@ -93,7 +99,17 @@ def decode_action_token(token: str, purpose: str) -> int:
     )
     if claims["purpose"] != purpose:
         raise jwt.InvalidTokenError("Purpose mismatch")
-    return int(claims["sub"])
+    return claims
+
+
+def decode_action_token(token: str, purpose: str) -> int:
+    return int(_decode_action_claims(token, purpose)["sub"])
+
+
+def decode_action_token_version(token: str, purpose: str) -> tuple[int, int | None]:
+    claims = _decode_action_claims(token, purpose)
+    version = int(claims["ver"]) if "ver" in claims else None
+    return int(claims["sub"]), version
 
 
 def send_mail(to_email: str, subject: str, body: str) -> bool:
@@ -104,12 +120,18 @@ def send_mail(to_email: str, subject: str, body: str) -> bool:
     message["To"] = to_email
     message["Subject"] = subject
     message.set_content(body)
-    with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=10) as smtp:
-        smtp.starttls()
-        if settings.smtp_user:
-            smtp.login(settings.smtp_user, settings.smtp_password or "")
-        smtp.send_message(message)
-    return True
+    try:
+        with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=10) as smtp:
+            smtp.starttls()
+            if settings.smtp_user:
+                smtp.login(settings.smtp_user, settings.smtp_password or "")
+            smtp.send_message(message)
+        return True
+    except (OSError, smtplib.SMTPException) as exc:
+        logging.getLogger("flowforge.mail").error(
+            "Email delivery failed (%s)", type(exc).__name__
+        )
+        return False
 
 
 def get_current_user(
@@ -122,7 +144,7 @@ def get_current_user(
         detail="Autenticação necessária",
         headers={"WWW-Authenticate": "Bearer"},
     )
-    token = access_token_cookie if settings.app_env.lower() == "production" else None
+    token = access_token_cookie
     if credentials:
         token = credentials.credentials
     if not token:
@@ -135,9 +157,10 @@ def get_current_user(
             options={"require": ["exp", "sub"]},
         )
         user = db.get(User, int(claims["sub"]))
+        token_version = int(claims.get("ver", 0))
     except (jwt.PyJWTError, TypeError, ValueError, KeyError):
         raise unauthorized from None
-    if user is None:
+    if user is None or token_version != user.token_version:
         raise unauthorized
     return user
 
@@ -155,6 +178,9 @@ def get_optional_user(
             algorithms=["HS256"],
             options={"require": ["exp", "sub"]},
         )
-        return db.get(User, int(claims["sub"]))
+        user = db.get(User, int(claims["sub"]))
+        if user is None or int(claims.get("ver", 0)) != user.token_version:
+            return None
+        return user
     except (jwt.PyJWTError, TypeError, ValueError, KeyError):
         return None

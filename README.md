@@ -24,7 +24,7 @@
 
 FlowForge é um projeto open source em estágio de MVP para configurar chatbots de atendimento com informações de um negócio e incorporá-los em sites. O repositório contém um painel web em React e TypeScript, uma API em FastAPI e um widget JavaScript.
 
-> **Estado:** funcional para desenvolvimento e demonstração; ainda não recomendado como serviço SaaS de produção. A busca pode combinar resultados lexicais e embeddings opcionais da OpenAI, o armazenamento padrão é SQLite e recursos operacionais e de privacidade ainda precisam evoluir.
+> **Estado:** funcional para desenvolvimento e demonstração; ainda não recomendado como serviço SaaS de produção. Há busca lexical indexada e reordenação semântica opcional, jobs de embeddings persistidos no banco, exportação paginada e retenção automática. Backups, observabilidade externa e controles operacionais ainda precisam ser validados para produção.
 
 ## Funcionalidades
 
@@ -44,6 +44,8 @@ FlowForge é um projeto open source em estágio de MVP para configurar chatbots 
 - Limites de requisição para autenticação e chat público.
 - Logs estruturados de requisições e endpoint interno de métricas.
 - Migrações Alembic e configuração de ambiente de staging.
+- Jobs duráveis de embeddings sem serviço de fila adicional; o estado de indexação aparece no painel.
+- Exportação por páginas, histórico paginado de mensagens e limpeza automática de conversas expiradas em produção.
 - Suíte de testes backend e frontend integrada ao CI.
 
 Sem chave de IA, o chat usa recuperação lexical, responde a saudações diretamente e apresenta os trechos encontrados ou informa que não encontrou contexto suficiente. Com `OPENAI_API_KEY`, o RAG pode combinar resultados lexicais com embeddings do modelo configurado. Se o provedor de embeddings falhar, a busca lexical continua como fallback.
@@ -199,7 +201,7 @@ Para criar uma nova revisão após alterações nos modelos:
 alembic -c ../alembic.ini revision --autogenerate -m "descricao da mudanca"
 ```
 
-Para desenvolvimento local rápido, o lifespan ainda usa `create_all`. Em produção, use migrações Alembic em vez de depender apenas da criação automática.
+No desenvolvimento, o lifespan aplica migrações Alembic; bancos legados sem versão são validados antes de avançar, e esquemas desconhecidos exigem backup e migração manual. Em produção, o serviço `migrate` executa Alembic antes de iniciar a API.
 
 ### Ambiente de staging
 
@@ -254,10 +256,10 @@ Esse endpoint não substitui métricas, rastreamento distribuído ou monitoramen
 - O painel usa exclusivamente cookie `HttpOnly` com `Secure` e `SameSite=Lax` em produção. Bearer permanece aceita apenas para compatibilidade da API.
 - O widget pode restringir origens por assistente, mas a lista não substitui HTTPS e controles de segurança adicionais.
 - A allowlist do widget limita o uso público por domínio, mas não autentica visitantes e não substitui autenticação ou mitigação de abuso.
-- Sem fila/worker para processar documentos grandes.
-- SQLite como banco padrão; carga concorrente e operação de produção não foram validadas.
-- Sem confirmação de e-mail, recuperação de senha, cobrança ou métricas de uso completas.
-- Políticas de retenção, exportação e exclusão de dados ainda precisam ser definidas.
+- Indexação de embeddings usa worker persistente no banco, sem fila externa; não há OCR nem recuperação vetorial independente da busca lexical.
+- SQLite é o banco padrão. PostgreSQL tem configuração de staging, mas migrações e carga concorrente precisam de validação no ambiente de destino.
+- Envio de e-mail requer SMTP; MFA, cobrança e métricas financeiras de uso não existem.
+- Retenção, exportação e exclusão estão disponíveis; ainda precisam ser integradas a controles operacionais e requisitos de privacidade de cada implantação.
 - O modelo recebe até seis mensagens anteriores da conversa, com limite de 1.000 caracteres por mensagem.
 
 Essas limitações e os próximos passos estão detalhados em [Escopo](docs/ESCOPO.md) e [Roadmap](docs/ROADMAP.md).

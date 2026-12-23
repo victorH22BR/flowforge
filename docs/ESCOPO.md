@@ -12,20 +12,21 @@ Pequenos negócios e profissionais autônomos que precisam responder dúvidas fr
 
 | Funcionalidade | Estado | Observações |
 |---|---|---|
-| Cadastro e login | Implementado | JWT; sem confirmação de e-mail ou recuperação de senha |
+| Cadastro e login | Implementado | Cookie HttpOnly e JWT Bearer compatível; confirmação de e-mail e recuperação exigem SMTP |
 | Dashboard | Implementado | Visão de assistentes e documentos; métricas de conversas ainda não são apresentadas |
 | Criar/editar/excluir chatbot | Implementado | Escopo por usuário |
 | Configurar aparência e instruções | Implementado | Nome, empresa, descrição, instruções, boas-vindas e cor |
-| Upload da base de conhecimento | Implementado | PDF, TXT, MD e CSV; extração simples |
-| Busca de contexto | Implementação inicial | Busca lexical; não é RAG vetorial |
+| Upload da base de conhecimento | Implementado | PDF, TXT, MD e CSV; embeddings opcionais são processados por job persistente |
+| Busca de contexto | Implementação inicial | FTS indexado limita candidatos e embeddings opcionais reordenam esse conjunto; não usa índice vetorial |
 | Integração LLM | Implementação inicial | Provedor compatível com API OpenAI, opcional |
 | Teste de conversa | Implementado | Interface no painel |
 | Widget externo | Implementado | Snippet JavaScript + iframe |
-| Histórico | API implementada | Até 100 conversas por chamada; visualização ainda não integrada ao painel |
+| Histórico | API implementada | Conversas e mensagens paginadas; visualização ainda não integrada ao painel |
 | Limites de uso | Implementado | Janelas fixas persistidas no banco; não são medição de custo |
 | Cobrança e planos | Não implementado | |
-| Recuperação de senha e administração | Não implementado | |
-| Busca semântica/RAG vetorial | Não implementado | |
+| Recuperação de senha | Implementado | Envio de link depende de SMTP; MFA não implementado |
+| Administração, cobrança e planos | Não implementado | |
+| Busca semântica vetorial independente | Não implementado | Reordenação atual só avalia candidatos encontrados lexicalmente |
 
 ## Critérios de validação do MVP
 
@@ -43,6 +44,6 @@ WhatsApp, CRM, agendamento, webhooks, editor visual de fluxos, equipes/agências
 ## Riscos e hipóteses
 
 - Qualidade da busca lexical pode ser baixa em perguntas com vocabulário diferente do documento.
-- Conteúdo de usuários finais e documentos pode ser sensível; retenção, exclusão e aviso de privacidade precisam ser definidos.
+- Conteúdo de usuários finais e documentos pode ser sensível; cada operador precisa definir aviso, base legal, acesso e prazos adequados ao seu ambiente.
 - Uma cota por mensagens não equivale a uma cota financeira de provedor.
 - O widget público necessita controles de origem e abuso adequados para publicação ampla.

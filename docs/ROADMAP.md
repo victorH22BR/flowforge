@@ -35,7 +35,11 @@ O roadmap separa o que já existe no código do trabalho recomendado. Prioridade
 - [ ] Migrar embeddings para banco vetorial adequado
 - [ ] Abstrair provedores e registrar consumo/tokens
 - [ ] Avaliar PostgreSQL para persistência de produção
-- [ ] Processamento assíncrono para documentos grandes, se a demanda justificar
+- [x] Processamento assíncrono e durável de embeddings no banco existente
+- [x] Paginação de conversas/mensagens e exportação em fluxo
+- [x] Busca lexical indexada para reduzir a leitura de chunks
+- [ ] Busca vetorial independente do índice lexical
+- [ ] Validar migrações e concorrência PostgreSQL com infraestrutura de teste isolada
 
 ## P3 — Produto SaaS
 

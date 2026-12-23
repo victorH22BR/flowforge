@@ -6,6 +6,7 @@ A especificação OpenAPI interativa gerada pelo FastAPI está disponível em `/
 
 - JSON em requisições/respostas, exceto upload de documento (`multipart/form-data`).
 - Rotas de conta e gerenciamento exigem `Authorization: Bearer <token>`, salvo quando indicado como pública.
+- O painel também usa cookie HttpOnly; mutações autenticadas pelo cookie exigem `Origin` configurado em `CORS_ORIGINS`.
 - Erros usam o formato padrão do FastAPI (`{"detail": ...}`).
 - Tipos e limites de campos estão definidos em `backend/app/schemas.py`.
 
@@ -61,9 +62,12 @@ Todas as rotas exigem JWT:
 | `GET` | `/api/bots/{bot_id}/documents` | Listar documentos |
 | `POST` | `/api/bots/{bot_id}/documents` | Enviar documento (`201`) |
 | `DELETE` | `/api/bots/{bot_id}/documents/{document_id}` | Excluir documento (`204`) |
-| `GET` | `/api/bots/{bot_id}/conversations` | Listar até 100 conversas e mensagens |
+| `GET` | `/api/bots/{bot_id}/conversations?limit=100&before_id=...&message_limit=20` | Paginar conversas por cursor e incluir uma janela limitada de mensagens |
+| `GET` | `/api/bots/{bot_id}/conversations/{conversation_id}/messages?limit=50&before_id=...` | Paginar mensagens por ID; retorna `items` e `next_cursor` |
 
 `BotCreate` e `BotUpdate` aceitam nome, empresa, descrição, instruções, boas-vindas e cor hexadecimal. Extensões aceitas para documentos: PDF, TXT, MD e CSV. O upload padrão limita os bytes a 5 MB (`MAX_DOCUMENT_BYTES`) e o texto extraído a 500.000 caracteres (`MAX_DOCUMENT_CHARACTERS`). Também há limites por conta e assistente para quantidade e caracteres, frequência de uploads e chunks por arquivo. Ultrapassar um limite retorna `413` ou `409` e não persiste documento parcial; arquivo sem texto ou falha de extração retorna `422`.
+
+Com `OPENAI_API_KEY`, o upload retorna após persistir o documento e o job de embeddings. A listagem de documentos inclui `indexing_status` (`pending`, `ready` ou `failed`); erro de embeddings mantém a recuperação lexical.
 
 ## Rotas públicas de chat
 

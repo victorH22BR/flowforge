@@ -14,6 +14,11 @@ Este documento registra controles encontrados no MVP e lacunas conhecidas. Não 
 - Chave do provedor de IA lida no backend, não enviada como dado do painel/widget.
 - Conta autenticada pode exportar seus dados e solicitar exclusão integral.
 - Conversas podem ser removidas por uma limpeza de retenção configurável via `RETENTION_DAYS`.
+- Mutações autenticadas pelo cookie exigem cabeçalho `Origin` presente em `CORS_ORIGINS`; clientes Bearer continuam compatíveis.
+- Tokens incluem versão por conta; redefinir senha invalida tokens anteriores.
+- Links novos de redefinição de senha também carregam essa versão e só podem ser usados uma vez; links emitidos antes da migração continuam aceitos até expirar.
+- SQLite ativa chaves estrangeiras por conexão para aplicar exclusão em cascata.
+- Indexação de embeddings usa jobs persistidos, lease e tentativas limitadas; falha do provedor mantém a busca lexical disponível.
 
 ## Configuração segura
 
@@ -30,7 +35,7 @@ Este documento registra controles encontrados no MVP e lacunas conhecidas. Não 
 - A allowlist por chatbot é aplicada às rotas públicas por capacidade curta assinada pelo backend. É necessário configurar os domínios autorizados no assistente.
 - A allowlist de domínio não é autenticação forte: cabeçalhos HTTP podem ser falsificados por clientes externos. Ela não substitui autenticação, autorização de visitantes ou regras de abuso.
 - `visitor_id` identifica a conversa, mas não é uma credencial forte; não deve ser tratado como autenticação.
-- Não há recuperação de senha, verificação de e-mail, MFA ou fluxo de exclusão de conta.
+- Não há MFA. Recuperação de senha, verificação de e-mail e exclusão existem, mas envio de e-mail exige SMTP configurado.
 - Consentimento do visitante e aviso de privacidade comercial ainda devem ser implementados pelo operador.
 - Documentos são enviados ao modelo como contexto não confiável, fora do papel `system`; isso reduz prompt injection, mas não garante que o modelo ignore todo conteúdo malicioso.
 - Extração de PDF não é sandbox de sistema operacional. O Compose de staging limita recursos do container e a concorrência por processo; mantenha limites de CPU/memória e bibliotecas revisados.
@@ -38,7 +43,9 @@ Este documento registra controles encontrados no MVP e lacunas conhecidas. Não 
 - O frontend não grava mais o JWT no `localStorage`; sessões de painel usam cookie `HttpOnly`.
 - A autenticação Bearer continua aceita por compatibilidade durante a migração.
 - Login e cadastro também definem um cookie `flowforge_access` com `HttpOnly` e `SameSite=Lax`; em produção o cookie é `Secure`.
-- SQLite e `create_all` não fornecem, por si sós, estratégia de migração, alta disponibilidade ou operação concorrente.
+- Rate limits, fila de jobs e retenção usam o banco compartilhado; semáforos e cache de embeddings continuam locais a cada processo.
+- O worker de retenção inicia em cada processo API de produção. Em múltiplas réplicas, a mesma limpeza idempotente pode rodar em paralelo; implantações maiores devem eleger scheduler único.
+- SQLite e migrações automáticas de desenvolvimento não fornecem, por si sós, alta disponibilidade ou operação concorrente de produção.
 
 ## Privacidade e LGPD
 

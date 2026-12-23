@@ -24,8 +24,8 @@ Instruções claras e informações atuais ajudam o assistente, mas não garante
 
 1. Abra **Base de conhecimento**.
 2. Selecione PDF, TXT, MD ou CSV de até 5 MB.
-3. Aguarde a confirmação. O texto extraído é usado pela busca híbrida lexical e semântica.
-4. Consulte nome, quantidade de caracteres e data dos arquivos carregados.
+3. Aguarde a confirmação. O texto extraído fica disponível à busca lexical; com `OPENAI_API_KEY`, embeddings são indexados em segundo plano.
+4. Consulte nome, quantidade de caracteres, data e estado da indexação dos arquivos carregados. `Indexando…` indica um job pendente; `Indexação falhou` mantém busca lexical ativa.
 5. Use **Excluir** ao lado de um documento para removê-lo da base.
 
 O texto extraído também tem limite de 500.000 caracteres por documento. Arquivos acima de qualquer limite são rejeitados integralmente. PDFs digitalizados sem camada de texto e arquivos vazios não são aceitos; falhas de extração são mostradas como erro. Evite enviar informações pessoais ou confidenciais sem revisar as políticas do seu ambiente.
@@ -52,7 +52,7 @@ Domínios não autorizados não recebem uma capacidade válida do widget. Ainda 
 
 ## 6. Excluir
 
-Use **Excluir** no assistente e confirme. O backend exclui o chatbot e os dados associados por cascata. Exclusão de conta e exportação de dados ainda não estão disponíveis no painel.
+Use **Excluir** no assistente e confirme. O backend exclui o chatbot e dados associados por cascata. Exportação de dados e exclusão de conta estão disponíveis pela API autenticada, mas ainda não possuem controles no painel.
 
 ## Problemas comuns
 

@@ -31,4 +31,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_column("users", "email_verified")
+    raise RuntimeError(
+        "Removing email verification state would discard user data. "
+        "Use a new forward migration if the field becomes obsolete."
+    )

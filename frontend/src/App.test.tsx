@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -106,16 +106,17 @@ describe('FlowForge authentication session', () => {
   it('lists and deletes documents in the knowledge base', async () => {
     const user = userEvent.setup()
     let documentDeleted = false
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
     vi.mocked(fetch).mockImplementation(async (input, init) => {
       const url = String(input)
       if (url.includes('/api/auth/me')) {
         return jsonResponse({ id: 7, email: 'owner@example.com' })
       }
+      // Document deletion: /api/bots/{botId}/documents/{docId}
       if (url.includes('/documents/1') && init?.method === 'DELETE') {
         documentDeleted = true
         return jsonResponse(null, 204)
       }
+      // Document listing: /api/bots/{botId}/documents
       if (url.includes('/documents')) {
         if (documentDeleted) return jsonResponse([])
         return jsonResponse([
@@ -133,11 +134,19 @@ describe('FlowForge authentication session', () => {
     render(<App />)
 
     await user.click((await screen.findAllByText(existingBot.name))[0])
-    await user.click(screen.getByRole('button', { name: /Base de conhecimento/i }))
+    await user.click(screen.getByRole('tab', { name: /Base de conhecimento/i }))
     expect(await screen.findByText('manual.txt')).toBeInTheDocument()
     expect(screen.getByText(/120 caracteres/i)).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'Excluir documento manual.txt' }))
+    const deleteButton = screen.getByTestId('delete-document-1')
+    await user.click(deleteButton)
+    // Wait for modal to appear - give it more time
+    await waitFor(() => {
+      expect(screen.getByTestId('confirm-modal')).toBeInTheDocument()
+    }, { timeout: 5000 })
+    // Click the "Excluir" button inside the confirm modal, not the bot header delete button
+    const confirmModal = screen.getByTestId('confirm-modal')
+    await user.click(confirmModal.querySelector('button:last-child') as HTMLButtonElement)
     await waitFor(() => {
       expect(screen.queryByText('manual.txt')).not.toBeInTheDocument()
     })

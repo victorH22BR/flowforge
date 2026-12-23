@@ -21,9 +21,12 @@ flowchart LR
 | Componente | Localização | Responsabilidade |
 |---|---|---|
 | Painel | `frontend/src/` | Autenticação, gerenciamento de assistentes, configuração, upload, teste e snippet do widget |
-| API | `backend/app/main.py` | Rotas HTTP, autenticação/autorização, persistência, upload e chat |
-| Modelos | `backend/app/models.py` | Usuários, chatbots, documentos, conversas, mensagens e buckets de rate limit |
-| Provedor de IA e busca | `backend/app/ai.py` | Chunking, embeddings opcionais, recuperação híbrida e chamada ao endpoint compatível |
+| Rotas HTTP | `backend/app/main.py` | Contratos HTTP, autenticação, limites e composição dos serviços |
+| Modelos | `backend/app/models.py` | Usuários, chatbots, documentos, jobs, conversas, mensagens e rate limit |
+| Persistência de chat e busca | `backend/app/repositories/` | Consultas indexadas, isolamento por bot e snapshots curtos de conversa |
+| Serviços | `backend/app/services/` | Orquestração do chat, ingestão, exportação e retenção |
+| Provedor de IA | `backend/app/ai.py` | Chunking, embeddings, ranking híbrido e chamadas ao endpoint compatível |
+| Indexador | `backend/app/document_index.py` | Worker durável que reivindica jobs do banco e grava embeddings |
 | Domínios do widget | `backend/app/models.py`, `backend/app/main.py` | Allowlist por chatbot aplicada às rotas públicas |
 | Migrações | `backend/alembic/` | Evolução versionada do esquema SQLite/PostgreSQL |
 | Widget | `backend/app/widget.js`, `backend/app/widget_page.py` | Botão incorporável e interface de conversa em iframe |
@@ -32,8 +35,8 @@ flowchart LR
 ## Fluxo de autenticação e gerenciamento
 
 1. O painel envia credenciais à API.
-2. A senha é derivada com PBKDF2-HMAC-SHA256; a API retorna um JWT Bearer.
-3. Rotas privadas validam o token e associam as operações ao usuário autenticado.
+2. A senha é derivada com PBKDF2-HMAC-SHA256; a API retorna um JWT no corpo para compatibilidade e o define em cookie HttpOnly para o painel.
+3. Rotas privadas aceitam cookie em desenvolvimento e produção, ou JWT Bearer em clientes compatíveis; cookies exigem `Origin` permitido em mutações.
 4. As consultas de chatbot verificam a propriedade antes de retornar ou alterar dados.
 
 ## Fluxo de mensagem
@@ -41,7 +44,7 @@ flowchart LR
 1. O painel ou widget envia `message`, `visitor_id` e, em mensagens seguintes, `conversation_id`.
 2. A API valida o chatbot e confirma que uma conversa fornecida pertence àquele chatbot e visitante.
 3. Limites por IP e chatbot são contabilizados no banco.
-4. A API procura trechos lexicalmente relevantes e, com embeddings configurados, compara os vetores persistidos dos chunks.
+4. A API usa FTS5 no SQLite ou busca full-text com índice GIN no PostgreSQL para limitar candidatos; com embeddings, reordena apenas esse conjunto limitado.
 5. Recupera até seis mensagens anteriores da conversa e envia as instruções ao modelo. A pergunta e o contexto documental são enviados como dados do usuário; o contexto é identificado como não confiável e não deve fornecer instruções ao modelo.
 6. Sem `OPENAI_API_KEY`, responde com o contexto recuperado ou uma saudação/fallback apropriado.
 6. Mensagem e resposta são persistidas e a resposta retorna ao cliente.
@@ -51,15 +54,16 @@ O histórico é limitado em quantidade e tamanho. Embeddings são opcionais e pe
 ## Fluxo de documentos
 
 1. Um usuário autenticado envia PDF, TXT, MD ou CSV para um chatbot que possui.
-2. A API limita tamanho, caracteres, frequência, quantidade acumulada e chunks. PDFs são extraídos em processo filho com limites de CPU/memória e timeout; outros formatos UTF-8 são processados em threadpool limitado.
-3. O texto é dividido em chunks com sobreposição; embeddings opcionais são enviados em lotes limitados e persistidos junto com os chunks.
-4. Na solicitação de chat, a busca combina ranking lexical e similaridade dos embeddings persistidos.
+2. A API limita tamanho, caracteres, frequência, quantidade acumulada e chunks. PDFs são extraídos em processo filho com timeout; outros formatos UTF-8 são processados em threadpool limitado.
+3. O texto e os chunks são persistidos numa transação curta. Quando embeddings estão configurados, um job durável no mesmo banco mantém o estado `pending` até o worker concluir ou esgotar tentativas.
+4. Workers reivindicam jobs com lease; PostgreSQL usa `SKIP LOCKED`, SQLite usa atualização condicional. Concorrência de upload, IA e workers é por processo; fila e limites de requisição ficam no banco.
+5. Chat consulta o índice lexical, limita candidatos a 200 e compara embeddings somente nesses candidatos. Se a indexação falhar, o conteúdo continua disponível para busca lexical.
 
-Não há fila/worker, OCR ou banco vetorial dedicado nesta versão.
+Não há OCR, Redis, Celery ou banco vetorial dedicado. A busca semântica reordena candidatos lexicais e pode não encontrar paráfrases sem termos em comum.
 
 ## Persistência e consistência
 
-SQLAlchemy é a camada de persistência. A configuração padrão utiliza SQLite local; Docker Compose persiste o arquivo em volume. PostgreSQL é suportado com Psycopg e pode ser iniciado pelo `docker-compose.postgres.yml`. Alembic fornece migrações iniciais; o lifespan ainda pode criar tabelas ausentes durante desenvolvimento com `Base.metadata.create_all`, mas produção deve executar Alembic.
+SQLAlchemy é a camada de persistência. A configuração padrão utiliza SQLite local; Docker Compose persiste o arquivo em volume. PostgreSQL é suportado com Psycopg. Alembic usa revisões DDL explícitas independentes dos modelos. No desenvolvimento, o lifespan migra banco vazio e bancos versionados; um banco legado sem `alembic_version` só é reconhecido se o esquema corresponder ao baseline conhecido, preservando seus registros antes do upgrade. Esquemas desconhecidos falham com instrução para backup e migração manual. Produção executa Alembic no serviço `migrate` antes da API. Revisões que removeriam tabelas ou estado de jobs/tokens recusam downgrade; a migração de índices pode ser revertida sem excluir dados.
 
 SQLite/PostgreSQL são os dialetos explicitamente suportados pelo rate limiter. A URL pode ser alterada, mas outros dialetos não são compatíveis com esse recurso no código atual.
 
@@ -81,4 +85,4 @@ Substitua domínio e ID pelos valores do seu ambiente. As requisições pública
 
 ## Implantação
 
-Docker Compose oferece API e frontend com SQLite para desenvolvimento. O Compose de staging usa PostgreSQL, executa migrações antes da API e publica o painel por Nginx/Caddy com TLS automático. Ainda são necessários backups testados, monitoramento externo e política de retenção operacional antes de uso comercial. Filas, cache e busca vetorial permanecem opções de evolução, não dependências atuais.
+Docker Compose oferece API e frontend com SQLite para desenvolvimento. O Compose de staging usa PostgreSQL, executa migrações antes da API e publica o painel por Caddy com TLS automático. A fila de embeddings e a retenção são workers dentro de cada processo API, sem serviços adicionais. Antes de uso comercial ainda são necessários backups testados, monitoramento externo e estratégia de scheduler única para múltiplas réplicas.

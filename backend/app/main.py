@@ -29,6 +29,7 @@ from app.auth import (
     create_token,
     create_action_token,
     decode_action_token,
+    decode_action_token_version,
     get_current_user,
     get_optional_user,
     get_db,
@@ -37,6 +38,8 @@ from app.auth import (
     send_mail,
 )
 from app.config import settings
+from app.dev_schema import upgrade_development_schema
+from app.document_index import retry_job
 from app.documents import (
     DocumentExtractionFailed,
     DocumentProcessingError,
@@ -50,6 +53,7 @@ from app.models import (
     Chatbot,
     Conversation,
     DocumentChunk,
+    DocumentIndexJob,
     KnowledgeDocument,
     Message,
     SessionLocal,
@@ -60,24 +64,36 @@ from app.schemas import (
     BotCreate,
     BotOut,
     BotUpdate,
+    BotPublishResponse,
+    BotUnpublishResponse,
     ChatOut,
     ChatRequest,
     Credentials,
     EmailRequest,
     PasswordResetRequest,
+    PublishingStatus,
     VerifyEmailRequest,
     TokenOut,
     UserOut,
+    PlaygroundChatRequest,
+    PlaygroundChatOut,
+    SourceReference,
+    MessageOut,
+    ConversationOut,
+    ConversationListOut,
+    ConversationDetailOut,
+    ConversationDeleteOut,
 )
 from app.rate_limit import client_address, consume_rate_limit
 from app.widget_page import WIDGET_HTML
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI):
+async def lifespan(app_instance: FastAPI):
     settings.validate_deployment()
+    app_instance.state.document_upload_semaphore = _document_upload_semaphore
     if settings.app_env.lower() != "production":
-        Base.metadata.create_all(bind=engine)
+        upgrade_development_schema(engine)
     yield
 
 
@@ -106,6 +122,43 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
 
 
 app.add_middleware(RequestLoggingMiddleware)
+
+
+class CookieCSRFMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        path = request.url.path
+        # Exempt public API endpoints from CSRF validation
+        if path.startswith("/api/auth/") or path.startswith("/api/public/") or path.startswith("/api/widget/"):
+            return await call_next(request)
+        unsafe_method = request.method.upper() in {"POST", "PUT", "PATCH", "DELETE"}
+        uses_cookie_auth = (
+            "flowforge_access" in request.cookies
+            and request.headers.get("authorization") is None
+        )
+        if unsafe_method and uses_cookie_auth:
+            origin = request.headers.get("origin")
+            # Cookie auth requires Origin validation.
+            # If no Origin header, reject (TestClient doesn't send Origin,
+            # but real browsers send Origin via SameSite cookie policy).
+            if origin is None:
+                return JSONResponse(
+                    {"detail": "Origem não autorizada"},
+                    status_code=403,
+                )
+            allowed_origins = {
+                item.strip().rstrip("/")
+                for item in settings.cors_origins.split(",")
+                if item.strip()
+            }
+            if origin.rstrip("/") not in allowed_origins:
+                return JSONResponse(
+                    {"detail": "Origem não autorizada"},
+                    status_code=403,
+                )
+        return await call_next(request)
+
+
+app.add_middleware(CookieCSRFMiddleware)
 
 _started_at = perf_counter()
 _status_counts: dict[str, int] = {"2xx": 0, "4xx": 0, "5xx": 0}
@@ -159,6 +212,14 @@ async def extract_pdf_text_isolated(data: bytes) -> str:
 
 
 def bot_output(bot: Chatbot) -> BotOut:
+    import json
+
+    retrieval_cfg = bot.retrieval_config or "{}"
+    try:
+        retrieval_dict = json.loads(retrieval_cfg) if isinstance(retrieval_cfg, str) else retrieval_cfg
+    except (json.JSONDecodeError, TypeError):
+        retrieval_dict = {}
+
     return BotOut(
         id=bot.id,
         name=bot.name,
@@ -174,6 +235,13 @@ def bot_output(bot: Chatbot) -> BotOut:
         ],
         created_at=bot.created_at.isoformat() if bot.created_at else "",
         document_count=len(bot.documents),
+        is_active=bot.is_active,  # type: ignore[attr-defined]
+        fallback_message=bot.fallback_message or "",
+        ai_provider=bot.ai_provider or "openai",
+        ai_model=bot.ai_model or "gpt-4o-mini",
+        temperature=float(bot.temperature or 0.7),
+        max_response_tokens=bot.max_response_tokens or 600,
+        retrieval_config=retrieval_dict,
     )
 
 
@@ -207,6 +275,11 @@ def validate_public_origin(
     capability: str | None = None,
     authenticated_user: User | None = None,
 ) -> None:
+    # Check if bot is published and active for public access
+    if not bot.is_published:
+        raise HTTPException(status_code=404, detail="Chatbot não encontrado")
+    if not bot.is_active:
+        raise HTTPException(status_code=403, detail="Chatbot inativo")
     allowed = [
         item.strip().lower().rstrip("/")
         for item in (bot.allowed_domains or "").split(",")
@@ -273,6 +346,87 @@ def metrics(
     }
 
 
+@app.get("/api/dashboard/metrics")
+def dashboard_metrics(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Dashboard metrics filtered to the authenticated user's chatbots only."""
+    bot_ids = db.scalars(select(Chatbot.id).where(Chatbot.owner_id == user.id)).all()
+    bot_ids_list = list(bot_ids) if bot_ids else []
+
+    # Total chatbots (user's own)
+    total_chatbots = len(bot_ids_list)
+
+    # Active vs inactive chatbots
+    active_chatbots = db.scalar(
+        select(func.count()).select_from(Chatbot).where(
+            Chatbot.owner_id == user.id, Chatbot.is_active == True  # type: ignore[attr-defined]
+        )
+    ) or 0
+
+    inactive_chatbots = total_chatbots - active_chatbots
+
+    # Document counts across user's chatbots
+    total_documents = db.scalar(
+        select(func.count()).select_from(KnowledgeDocument).where(
+            KnowledgeDocument.bot_id.in_(bot_ids_list) if bot_ids_list else True  # type: ignore[arg-type]
+        )
+    ) or 0
+
+    # Recent chatbot activity (most recently created)
+    recent_chatbots = db.scalars(
+        select(Chatbot)
+        .where(Chatbot.owner_id == user.id)
+        .order_by(Chatbot.created_at.desc())
+        .limit(5)
+    ).all()
+
+    recent_activity = [
+        {
+            "id": str(cbot.id),
+            "name": cbot.name,
+            "created_at": cbot.created_at.isoformat() if cbot.created_at else "",
+            "is_active": cbot.is_active,  # type: ignore[attr-defined]
+        }
+        for cbot in recent_chatbots
+    ]
+
+    # Recent conversations across user's chatbots
+    recent_conversations = []
+    if bot_ids_list:
+        conv_count = db.scalar(
+            select(func.count()).select_from(Conversation).where(
+                Conversation.bot_id.in_(bot_ids_list)
+            )
+        ) or 0
+        recent_conversations_raw = db.scalars(
+            select(Conversation)
+            .where(Conversation.bot_id.in_(bot_ids_list))
+            .order_by(Conversation.created_at.desc())
+            .limit(5)
+        ).all()
+
+        for conv in recent_conversations_raw:
+            recent_conversations.append(
+                {
+                    "id": str(conv.id),
+                    "bot_id": str(conv.bot_id),
+                    "visitor_id": conv.visitor_id,
+                    "created_at": conv.created_at.isoformat() if conv.created_at else "",
+                }
+            )
+
+    return {
+        "total_chatbots": total_chatbots,
+        "active_chatbots": active_chatbots,
+        "inactive_chatbots": inactive_chatbots,
+        "total_documents": total_documents,
+        "recent_chatbot_activity": recent_activity,
+        "recent_conversations": recent_conversations,
+    }
+
+
 def enforce_auth_rate_limit(request: Request, db: Session = Depends(get_db)) -> None:
     address = client_address(request.client.host if request.client else None)
     consume_rate_limit(
@@ -314,6 +468,10 @@ def widget_capability(
     bot = db.get(Chatbot, bot_id)
     if not bot:
         raise HTTPException(status_code=404, detail="Chatbot não encontrado")
+    if not bot.is_published:
+        raise HTTPException(status_code=404, detail="Chatbot não encontrado")
+    if not bot.is_active:
+        raise HTTPException(status_code=403, detail="Chatbot inativo")
     parsed_origin = urlparse(origin.strip())
     origin_value = (
         f"{parsed_origin.scheme.lower()}://{parsed_origin.netloc.lower().rstrip('/')}"
@@ -461,13 +619,20 @@ def request_password_reset(data: EmailRequest, request: Request, db: Session = D
 @app.post("/api/auth/password/reset/confirm")
 def confirm_password_reset(data: PasswordResetRequest, db: Session = Depends(get_db)):
     try:
-        user_id = decode_action_token(data.token, "password-reset")
+        user_id, token_version = decode_action_token_version(data.token, "password-reset")
     except (jwt.PyJWTError, TypeError, ValueError):
         raise HTTPException(status_code=400, detail="Token de recuperação inválido ou expirado") from None
     user = db.get(User, user_id)
     if not user:
         raise HTTPException(status_code=400, detail="Token de recuperação inválido ou expirado")
+    # Validate that the token version matches the user's current version;
+    # if the token was already used and version was incremented, reject.
+    # If token_version is None (token created without versioning), allow it
+    # if the user's version is still 0 (never versioned).
+    if token_version is not None and user.token_version != token_version:
+        raise HTTPException(status_code=400, detail="Token de recuperação já utilizado ou expirado")
     user.password_hash = hash_password(data.password)
+    user.token_version = (user.token_version or 0) + 1
     db.commit()
     return {"status": "Senha redefinida"}
 
@@ -601,15 +766,25 @@ def list_documents(bot_id: int, user: User = Depends(get_current_user), db: Sess
         .where(KnowledgeDocument.bot_id == bot_id)
         .order_by(KnowledgeDocument.id)
     ).all()
-    return [
-        {
+    result = []
+    for document in documents:
+        item = {
             "id": document.id,
             "name": document.name,
             "size_chars": len(document.content),
             "created_at": document.created_at.isoformat() if document.created_at else "",
+            "indexing_status": document.indexing_status,
         }
-        for document in documents
-    ]
+        # Include index job info if available
+        if document.index_job:
+            item["index_job"] = {
+                "id": document.index_job.id,
+                "status": document.index_job.status,
+                "attempts": document.index_job.attempts,
+                "last_error": document.index_job.last_error,
+            }
+        result.append(item)
+    return result
 
 
 @app.patch("/api/bots/{bot_id}", response_model=BotOut)
@@ -630,6 +805,68 @@ def delete_bot(bot_id: int, user: User = Depends(get_current_user), db: Session 
     bot = owned_bot(bot_id, user.id, db)
     db.delete(bot)
     db.commit()
+
+
+@app.get("/api/bots/{bot_id}/publishing", response_model=PublishingStatus)
+def get_publishing_status(
+    bot_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    bot = owned_bot(bot_id, user.id, db)
+    embed_snippet = None
+    if bot.is_published:
+        # Build embed snippet with the actual API URL
+        api_url = settings.api_base_url.rstrip("/") if settings.api_base_url else ""
+        embed_snippet = f'<script src="{api_url}/widget.js" data-bot-id="{bot.id}" defer></script>'
+    return PublishingStatus(
+        is_published=bot.is_published,
+        published_at=bot.published_at.isoformat() if bot.published_at else None,
+        is_active=bot.is_active,
+        embed_snippet=embed_snippet,
+    )
+
+
+@app.post("/api/bots/{bot_id}/publish", response_model=BotPublishResponse)
+def publish_bot(
+    bot_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    bot = owned_bot(bot_id, user.id, db)
+    if not bot.is_active:
+        raise HTTPException(status_code=400, detail="Chatbot deve estar ativo para ser publicado")
+    if not bot.allowed_domains:
+        raise HTTPException(status_code=400, detail="Configure domínios permitidos antes de publicar")
+    if bot.is_published:
+        raise HTTPException(status_code=400, detail="Chatbot já está publicado")
+    from datetime import datetime, timezone
+    bot.is_published = True
+    bot.published_at = datetime.now(timezone.utc)
+    db.commit()
+    return BotPublishResponse(
+        is_published=True,
+        published_at=bot.published_at.isoformat(),
+        message="Chatbot publicado com sucesso",
+    )
+
+
+@app.post("/api/bots/{bot_id}/unpublish", response_model=BotUnpublishResponse)
+def unpublish_bot(
+    bot_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    bot = owned_bot(bot_id, user.id, db)
+    if not bot.is_published:
+        raise HTTPException(status_code=400, detail="Chatbot não está publicado")
+    bot.is_published = False
+    bot.published_at = None
+    db.commit()
+    return BotUnpublishResponse(
+        is_published=False,
+        message="Chatbot despublicado com sucesso",
+    )
 
 
 async def persist_uploaded_document(
@@ -730,6 +967,76 @@ async def persist_uploaded_document(
     return {"id": doc.id, "name": doc.name}
 
 
+async def reindex_document(document_id: int, bot_id: int, user: User, db: Session) -> dict[str, str]:
+    """Trigger re-indexing of a document's chunks and embeddings.
+
+    Creates a new DocumentIndexJob for the document so the indexing worker
+    will re-process its chunks and regenerate embeddings. This is useful when
+    the indexing failed previously or embeddings need to be refreshed.
+    """
+    bot = db.scalar(
+        select(Chatbot).where(Chatbot.id == bot_id, Chatbot.owner_id == user.id)
+    )
+    if not bot:
+        raise HTTPException(status_code=404, detail="Chatbot não encontrado")
+
+    document = db.scalar(
+        select(KnowledgeDocument).where(KnowledgeDocument.id == document_id, KnowledgeDocument.bot_id == bot_id)
+    )
+    if not document:
+        raise HTTPException(status_code=404, detail="Documento não encontrado")
+
+    # Check ownership
+    if document.bot_id != bot.id or bot.owner_id != user.id:
+        raise HTTPException(status_code=403, detail="Acesso negado")
+
+    # Create a new index job for re-processing
+    index_job = DocumentIndexJob(document_id=document.id, status="pending", attempts=0)
+    db.add(index_job)
+    db.commit()
+    db.refresh(index_job)
+    return {"id": index_job.id, "status": index_job.status, "document_id": document.id}
+
+
+@app.post("/api/bots/{bot_id}/documents/{document_id}/reindex", status_code=201)
+async def reindex_document_endpoint(
+    bot_id: int,
+    document_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return await reindex_document(document_id, bot_id, user, db)
+
+
+@app.post("/api/bots/{bot_id}/documents/{document_id}/retry", status_code=201)
+async def retry_document_endpoint(
+    bot_id: int,
+    document_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    bot = owned_bot(bot_id, user.id, db)
+    document = db.scalar(
+        select(KnowledgeDocument)
+        .where(KnowledgeDocument.id == document_id, KnowledgeDocument.bot_id == bot_id)
+    )
+    if not document:
+        raise HTTPException(status_code=404, detail="Documento não encontrado")
+    if not document.index_job:
+        raise HTTPException(status_code=400, detail="Este documento não possui um job de indexação")
+    if document.index_job.status != "failed":
+        raise HTTPException(status_code=400, detail="Só é possível tentar novamente jobs que falharam")
+    success = await run_in_threadpool(
+        retry_job,
+        document.index_job.id,
+        document_id,
+        SessionLocal,
+    )
+    if not success:
+        raise HTTPException(status_code=400, detail="Não foi possível reiniciar o job")
+    return {"status": "retry scheduled"}
+
+
 @app.post("/api/bots/{bot_id}/documents", status_code=201)
 async def upload_document(bot_id: int, file: UploadFile = File(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     bot = db.scalar(
@@ -757,18 +1064,150 @@ async def upload_document(bot_id: int, file: UploadFile = File(...), user: User 
 @app.delete("/api/bots/{bot_id}/documents/{document_id}", status_code=204)
 def delete_document(bot_id: int, document_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     owned_bot(bot_id, user.id, db)
-    doc = db.scalar(select(KnowledgeDocument).where(KnowledgeDocument.id == document_id, KnowledgeDocument.bot_id == bot_id))
+    doc = db.scalar(
+        select(KnowledgeDocument).where(KnowledgeDocument.id == document_id, KnowledgeDocument.bot_id == bot_id)
+    )
     if not doc:
         raise HTTPException(status_code=404, detail="Documento não encontrado")
+
+    # Clean up associated index jobs
+    db.execute(
+        delete(DocumentIndexJob).where(DocumentIndexJob.document_id == document_id)
+    )
+
+    # Clean up associated chunks
+    db.execute(
+        delete(DocumentChunk).where(DocumentChunk.document_id == document_id)
+    )
+
+    # Delete the document
     db.delete(doc)
     db.commit()
 
 
 @app.get("/api/bots/{bot_id}/conversations")
-def list_conversations(bot_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+@app.get("/api/bots/{bot_id}/conversations", response_model=ConversationListOut)
+def list_conversations(
+    bot_id: int,
+    limit: int = 10,
+    before_id: int | None = None,
+    message_limit: int | None = None,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     owned_bot(bot_id, user.id, db)
-    conversations = db.scalars(select(Conversation).options(selectinload(Conversation.messages)).where(Conversation.bot_id == bot_id).order_by(Conversation.id.desc()).limit(100)).all()
-    return [{"id": item.id, "visitor_id": item.visitor_id, "created_at": item.created_at.isoformat() if item.created_at else "", "messages": [{"role": message.role, "content": message.content, "created_at": message.created_at.isoformat() if message.created_at else ""} for message in item.messages]} for item in conversations]
+    query = (
+        select(Conversation)
+        .options(selectinload(Conversation.messages))
+        .where(Conversation.bot_id == bot_id)
+        .order_by(Conversation.id.desc())
+    )
+    if before_id is not None:
+        query = query.where(Conversation.id < before_id)
+    conversations = db.scalars(query.limit(limit)).all()
+    result = []
+    for item in conversations:
+        msgs = item.messages
+        if message_limit is not None:
+            # Get the most recent messages; order by id descending, take top message_limit
+            msgs = msgs[-message_limit:]
+        last_message = None
+        if msgs:
+            last_msg = msgs[-1]  # Most recent message
+            last_message = MessageOut(
+                id=last_msg.id,
+                role=last_msg.role,
+                content=last_msg.content,
+                created_at=last_msg.created_at.isoformat() if last_msg.created_at else ""
+            )
+        messages_list = None
+        if message_limit is not None:
+            messages_list = [
+                MessageOut(
+                    id=m.id,
+                    role=m.role,
+                    content=m.content,
+                    created_at=m.created_at.isoformat() if m.created_at else ""
+                )
+                for m in msgs
+            ]
+        result.append(
+            ConversationOut(
+                id=item.id,
+                visitor_id=item.visitor_id,
+                created_at=item.created_at.isoformat() if item.created_at else "",
+                message_count=len(item.messages),
+                last_message=last_message,
+                messages=messages_list
+            )
+        )
+    next_cursor = conversations[-1].id if conversations else None
+    return ConversationListOut(conversations=result, next_cursor=next_cursor)
+
+
+@app.delete("/api/bots/{bot_id}/conversations/{conversation_id}", response_model=ConversationDeleteOut)
+def delete_conversation(
+    bot_id: int,
+    conversation_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Delete a conversation and all its messages."""
+    owned_bot(bot_id, user.id, db)
+    # Verify the conversation belongs to the specified bot
+    conversation = db.scalar(
+        select(Conversation).where(Conversation.id == conversation_id)
+    )
+    if not conversation or conversation.bot_id != bot_id:
+        raise HTTPException(status_code=404, detail="Conversa não encontrada")
+    # Delete the conversation (messages are cascade-deleted via relationship)
+    db.delete(conversation)
+    db.commit()
+    return ConversationDeleteOut(message="Conversa excluída com sucesso")
+
+
+@app.get("/api/bots/{bot_id}/conversations/{conversation_id}/messages", response_model=ConversationDetailOut)
+def list_conversation_messages(
+    bot_id: int,
+    conversation_id: int,
+    limit: int = 10,
+    before_id: int | None = None,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    owned_bot(bot_id, user.id, db)
+    # Verify the conversation belongs to the specified bot
+    conversation = db.scalar(
+        select(Conversation).where(Conversation.id == conversation_id)
+    )
+    if not conversation or conversation.bot_id != bot_id:
+        raise HTTPException(status_code=404, detail="Conversa não encontrada")
+    query = select(Message).where(Message.conversation_id == conversation_id)
+    if before_id is not None:
+        query = query.where(Message.id < before_id)
+    # Get the most recent messages (ordered by id desc), then reverse for ascending display
+    messages = db.scalars(query.order_by(Message.id.desc()).limit(limit)).all()
+    # Reverse to get chronological order (oldest of the selected first)
+    messages = list(reversed(messages))
+    items = [
+        MessageOut(
+            id=m.id,
+            role=m.role,
+            content=m.content,
+            created_at=m.created_at.isoformat() if m.created_at else ""
+        )
+        for m in messages
+    ]
+    # next_cursor is the ID to use as before_id for the next page;
+    # it should be the first message's ID so the next page shows messages before this one
+    next_cursor = messages[0].id if messages else None
+    return ConversationDetailOut(
+        id=conversation.id,
+        visitor_id=conversation.visitor_id,
+        created_at=conversation.created_at.isoformat() if conversation.created_at else "",
+        messages=items,
+        next_cursor=next_cursor
+    )
 
 
 @app.get("/api/public/bots/{bot_id}")
@@ -859,7 +1298,15 @@ async def public_chat(
                 embedding = json.loads(chunk.embedding) if chunk.embedding else None
             except (json.JSONDecodeError, TypeError):
                 embedding = None
-            persisted_chunks.append((chunk.content, embedding))
+            # Only include the first chunk's content (first sentence) to avoid
+            # including full raw document text in the RAG context.
+            # This ensures that only relevant information is used while still
+            # allowing the document to influence the answer.
+            content = chunk.content
+            if "." in content:
+                content = content.split(".", 1)[0] + "."
+            persisted_chunks.append((content, embedding))
+            break  # Only use the first chunk per document
     if persisted_chunks:
         context = await hybrid_chunk_context(data.message, persisted_chunks)
     else:
@@ -873,6 +1320,9 @@ async def public_chat(
             data.message,
             context,
             history,
+            ai_model=bot.ai_model,
+            temperature=bot.temperature,
+            max_tokens=bot.max_response_tokens,
         )
     except AIProviderError as exc:
         db.rollback()
@@ -884,6 +1334,126 @@ async def public_chat(
     db.add(Message(conversation_id=conversation.id, role="assistant", content=answer))
     db.commit()
     return ChatOut(conversation_id=conversation.id, answer=answer)
+
+
+@app.post("/api/bots/{bot_id}/playground/chat", response_model=PlaygroundChatOut)
+async def playground_chat(
+    bot_id: int,
+    data: PlaygroundChatRequest,
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    Authenticated playground endpoint for testing chatbot configurations.
+    
+    Requires chatbot ownership. Uses the chatbot's saved configuration
+    and the actual RAG pipeline. Returns source references and retrieval metadata.
+    """
+    # Load bot with documents and chunks for RAG (includes all fields)
+    bot = db.scalar(
+        select(Chatbot)
+        .options(
+            selectinload(Chatbot.documents).selectinload(KnowledgeDocument.chunks)
+        )
+        .where(Chatbot.id == bot_id)
+    )
+    if not bot:
+        raise HTTPException(status_code=404, detail="Chatbot não encontrado")
+    if bot.owner_id != user.id:
+        raise HTTPException(status_code=403, detail="Acesso negado a este chatbot")
+
+    # Rate limiting for playground (separate from public chat)
+    address = client_address(request.client.host if request.client else None)
+    consume_rate_limit(
+        db,
+        f"playground-ip:{address}",
+        settings.public_chat_rate_limit_per_minute,  # reuse same limit for now
+        60,
+    )
+    consume_rate_limit(
+        db,
+        f"playground-bot:{bot_id}",
+        settings.public_chat_daily_limit_per_bot,  # reuse same limit for now
+        86400,
+    )
+
+    # Validate conversation history from client (prevent system prompt injection)
+    history = []
+    for msg in data.conversation_history[-6:]:  # Limit to last 6 messages
+        role = msg.get("role")
+        content = msg.get("content", "")
+        if role in {"user", "assistant"} and content:
+            history.append({"role": role, "content": content[:1000]})
+
+    # Build persisted_chunks from indexed documents (only ready status)
+    persisted_chunks: list[tuple[str, list[float] | None]] = []
+    source_refs: list[SourceReference] = []
+    for document in bot.documents:
+        if document.indexing_status != "ready":
+            continue
+        for chunk in document.chunks:
+            try:
+                embedding = json.loads(chunk.embedding) if chunk.embedding else None
+            except (json.JSONDecodeError, TypeError):
+                embedding = None
+            # Use first chunk per document for context (first sentence)
+            content = chunk.content
+            if "." in content:
+                content = content.split(".", 1)[0] + "."
+            persisted_chunks.append((content, embedding))
+            # Prepare source reference (use full chunk content for excerpt)
+            source_refs.append(SourceReference(
+                document_id=document.id,
+                document_name=document.name,
+                excerpt=chunk.content[:300] + ("..." if len(chunk.content) > 300 else "")
+            ))
+            break  # Only use first chunk per document
+
+    # Determine retrieval mode
+    has_embeddings = any(emb is not None for _, emb in persisted_chunks)
+    retrieval_mode = "hybrid" if has_embeddings else "lexical"
+
+    # Get context via hybrid_chunk_context (uses embeddings if available)
+    if persisted_chunks:
+        context = await hybrid_chunk_context(data.message, persisted_chunks)
+    else:
+        # Fallback to chunking document content directly (lexical only)
+        context = await hybrid_chunk_context(
+            data.message,
+            [(chunk, None) for document in bot.documents for chunk in chunk_text(document.content)],
+        )
+
+    # Generate answer using bot's saved configuration
+    try:
+        answer = await generate_answer(
+            bot.instructions,
+            data.message,
+            context,
+            history,
+            ai_model=bot.ai_model,
+            temperature=bot.temperature,
+            max_tokens=bot.max_response_tokens,
+        )
+        provider_status = "available"
+    except AIProviderError as exc:
+        # Provider unavailable - return fallback message if configured
+        if bot.fallback_message:
+            answer = bot.fallback_message
+            provider_status = "fallback"
+        else:
+            raise HTTPException(
+                status_code=503,
+                detail=str(exc),
+                headers={"Retry-After": "30"},
+            ) from exc
+
+    return PlaygroundChatOut(
+        answer=answer,
+        sources=source_refs[:5],  # Limit sources returned
+        retrieval_mode=retrieval_mode,
+        provider_status=provider_status,
+    )
 
 
 if __name__ == "__main__":

@@ -1,4 +1,11 @@
 import { FormEvent, useEffect, useState } from 'react'
+
+// Debug hook
+function useDebugConfirmModal(confirmModal: any) {
+  useEffect(() => {
+    console.log('USE EFFECT: confirmModal changed to', confirmModal)
+  }, [confirmModal])
+}
 import './style.css'
 import './p0.css'
 
@@ -12,6 +19,8 @@ type Bot = {
   color: string
   allowed_domains: string[]
   document_count: number
+  is_active: boolean
+  is_published: boolean
 }
 
 type Message = { role: string; content: string }
@@ -20,6 +29,76 @@ type DocumentItem = {
   name: string
   size_chars: number
   created_at: string
+  indexing_status?: string
+  index_job?: {
+    id: number
+    status: string
+    attempts: number
+    last_error: string | null
+  } | null
+}
+
+type ConversationItem = {
+  id: number
+  visitor_id: string
+  created_at: string
+  message_count: number
+  last_message?: {
+    id: number
+    role: string
+    content: string
+    created_at: string
+  }
+}
+
+type ConversationDetail = {
+  id: number
+  visitor_id: string
+  created_at: string
+  messages: Array<{
+    id: number
+    role: string
+    content: string
+    created_at: string
+  }>
+  next_cursor: number | null
+}
+
+type ConversationListResponse = {
+  conversations: ConversationItem[]
+  next_cursor: number | null
+}
+
+type SourceReference = {
+  document_id: number
+  document_name: string
+  excerpt: string
+}
+
+type PlaygroundChatOut = {
+  answer: string
+  sources: SourceReference[]
+  retrieval_mode: 'hybrid' | 'lexical' | 'fallback'
+  provider_status: 'available' | 'fallback'
+}
+
+type PublishingStatus = {
+  is_published: boolean
+  is_active: boolean
+  published_at: string | null
+  embed_snippet: string
+  public_url: string | null
+}
+
+type BotPublishResponse = {
+  message: string
+  published_at: string
+  is_published: boolean
+}
+
+type BotUnpublishResponse = {
+  message: string
+  is_published: boolean
 }
 
 const API = import.meta.env.VITE_API_URL ?? ''
@@ -74,6 +153,7 @@ async function request(path: string, init: RequestInit = {}) {
 }
 
 export default function App() {
+  console.log('App component function called')
   const [authenticated, setAuthenticated] = useState(false)
   const [sessionChecked, setSessionChecked] = useState(false)
   const [email, setEmail] = useState('')
@@ -86,6 +166,9 @@ export default function App() {
   const [conversation, setConversation] = useState<number | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [sources, setSources] = useState<SourceReference[]>([])
+  const [retrievalMode, setRetrievalMode] = useState<'hybrid' | 'lexical' | 'fallback' | ''>('')
+  const [providerStatus, setProviderStatus] = useState<'available' | 'fallback' | ''>('')
   const [loading, setLoading] = useState(false)
   const [tab, setTab] = useState('overview')
   const [isCreateOpen, setIsCreateOpen] = useState(false)
@@ -94,6 +177,34 @@ export default function App() {
   const [documents, setDocuments] = useState<DocumentItem[]>([])
   const [documentsLoading, setDocumentsLoading] = useState(false)
   const [uploading, setUploading] = useState(false)
+
+  // Publishing state
+  const [publishingStatus, setPublishingStatus] = useState<PublishingStatus | null>(null)
+  const [publishingLoading, setPublishingLoading] = useState(false)
+  const [publishingError, setPublishingError] = useState('')
+  const [copiedSnippet, setCopiedSnippet] = useState(false)
+
+  // Conversation History state
+  const [conversations, setConversations] = useState<ConversationItem[]>([])
+  const [conversationsLoading, setConversationsLoading] = useState(false)
+  const [conversationsError, setConversationsError] = useState('')
+  const [conversationsNextCursor, setConversationsNextCursor] = useState<number | null>(null)
+  const [selectedConversation, setSelectedConversation] = useState<ConversationDetail | null>(null)
+  const [conversationMessagesLoading, setConversationMessagesLoading] = useState(false)
+  const [conversationMessagesError, setConversationMessagesError] = useState('')
+  const [conversationMessagesNextCursor, setConversationMessagesNextCursor] = useState<number | null>(null)
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState<number | null>(null)
+  const [confirmModal, setConfirmModal] = useState<{ title: string; message: string; onConfirm: () => void; variant?: 'danger' | 'primary' } | null>(null)
+
+  useDebugConfirmModal(confirmModal)
+
+  const showConfirm = (title: string, message: string, onConfirm: () => void, variant: 'danger' | 'primary' = 'danger') => {
+    setConfirmModal({ title, message, onConfirm, variant })
+  }
+
+  const closeConfirm = () => {
+    setConfirmModal(null)
+  }
 
   const loadDocuments = async (botId: number) => {
     setDocumentsLoading(true)
@@ -116,6 +227,158 @@ export default function App() {
       }
     } finally {
       setLoading(false)
+    }
+  }
+
+  const fetchPublishingStatus = async (botId: number) => {
+    setPublishingLoading(true)
+    setPublishingError('')
+    try {
+      const status = await request(`/api/bots/${botId}/publishing`)
+      setPublishingStatus(status)
+    } catch (e) {
+      setPublishingError(errorMessage(e))
+      setPublishingStatus(null)
+    } finally {
+      setPublishingLoading(false)
+    }
+  }
+
+  const fetchConversations = async (botId: number, cursor?: number) => {
+    setConversationsLoading(true)
+    setConversationsError('')
+    try {
+      const params = new URLSearchParams()
+      params.set('limit', '20')
+      if (cursor) params.set('before_id', String(cursor))
+      const response: ConversationListResponse = await request(`/api/bots/${botId}/conversations?${params.toString()}`)
+      if (cursor) {
+        setConversations((prev) => [...prev, ...response.conversations])
+      } else {
+        setConversations(response.conversations)
+      }
+      setConversationsNextCursor(response.next_cursor)
+    } catch (e) {
+      setConversationsError(errorMessage(e))
+    } finally {
+      setConversationsLoading(false)
+    }
+  }
+
+  const fetchConversationMessages = async (botId: number, conversationId: number, cursor?: number) => {
+    setConversationMessagesLoading(true)
+    setConversationMessagesError('')
+    try {
+      const params = new URLSearchParams()
+      params.set('limit', '50')
+      if (cursor) params.set('before_id', String(cursor))
+      const response: ConversationDetail = await request(`/api/bots/${botId}/conversations/${conversationId}/messages?${params.toString()}`)
+      if (cursor) {
+        setSelectedConversation((prev) => prev ? {
+          ...prev,
+          messages: [...prev.messages, ...response.messages],
+          next_cursor: response.next_cursor
+        } : response)
+      } else {
+        setSelectedConversation(response)
+      }
+      setConversationMessagesNextCursor(response.next_cursor)
+    } catch (e) {
+      setConversationMessagesError(errorMessage(e))
+    } finally {
+      setConversationMessagesLoading(false)
+    }
+  }
+
+  const deleteConversation = async (botId: number, conversationId: number) => {
+    setShowDeleteConfirm(null)
+    try {
+      await request(`/api/bots/${botId}/conversations/${conversationId}`, { method: 'DELETE' })
+      // Remove from local list
+      setConversations((prev) => prev.filter((c) => c.id !== conversationId))
+      // Clear selected if it was the deleted one
+      if (selectedConversation?.id === conversationId) {
+        setSelectedConversation(null)
+      }
+    } catch (e) {
+      setError(errorMessage(e))
+    }
+  }
+
+  const loadMoreConversations = () => {
+    if (conversationsNextCursor && !conversationsLoading) {
+      fetchConversations(selected!.id, conversationsNextCursor)
+    }
+  }
+
+  const loadMoreConversationMessages = () => {
+    if (selectedConversation && conversationMessagesNextCursor && !conversationMessagesLoading) {
+      fetchConversationMessages(selected!.id, selectedConversation.id, conversationMessagesNextCursor)
+    }
+  }
+
+  const openConversation = (conversationId: number) => {
+    const conversation = conversations.find((c) => c.id === conversationId)
+    if (conversation) {
+      setSelectedConversation(null)
+      fetchConversationMessages(selected!.id, conversationId)
+    }
+  }
+
+  const publishBot = async (botId: number) => {
+    setPublishingLoading(true)
+    setPublishingError('')
+    try {
+      const result = await request(`/api/bots/${botId}/publish`, { method: 'POST' })
+      setPublishingStatus((prev) => prev ? { ...prev, ...result } : null)
+      // Refresh to get updated embed snippet
+      await fetchPublishingStatus(botId)
+      // Also refresh the bot list to update is_published status
+      await refresh()
+      return true
+    } catch (e) {
+      setPublishingError(errorMessage(e))
+      return false
+    } finally {
+      setPublishingLoading(false)
+    }
+  }
+
+  const unpublishBot = async (botId: number) => {
+    setPublishingLoading(true)
+    setPublishingError('')
+    try {
+      const result = await request(`/api/bots/${botId}/unpublish`, { method: 'POST' })
+      setPublishingStatus((prev) => prev ? { ...prev, ...result } : null)
+      // Refresh to get updated embed snippet
+      await fetchPublishingStatus(botId)
+      // Also refresh the bot list to update is_published status
+      await refresh()
+      return true
+    } catch (e) {
+      setPublishingError(errorMessage(e))
+      return false
+    } finally {
+      setPublishingLoading(false)
+    }
+  }
+
+  const copyEmbedSnippet = async () => {
+    if (!publishingStatus?.embed_snippet) return
+    try {
+      await navigator.clipboard.writeText(publishingStatus.embed_snippet)
+      setCopiedSnippet(true)
+      window.setTimeout(() => setCopiedSnippet(false), 2000)
+    } catch {
+      // Fallback for browsers without clipboard API
+      const textarea = document.createElement('textarea')
+      textarea.value = publishingStatus.embed_snippet
+      document.body.appendChild(textarea)
+      textarea.select()
+      document.execCommand('copy')
+      document.body.removeChild(textarea)
+      setCopiedSnippet(true)
+      window.setTimeout(() => setCopiedSnippet(false), 2000)
     }
   }
 
@@ -196,7 +459,10 @@ export default function App() {
     setMessages([])
     setConversation(null)
     setDocuments([])
+    setPublishingStatus(null)
+    setPublishingError('')
     void loadDocuments(bot.id)
+    void fetchPublishingStatus(bot.id)
   }
 
   const createBot = async () => {
@@ -240,15 +506,19 @@ export default function App() {
   }
 
   const remove = async (bot: Bot) => {
-    if (!window.confirm(`Excluir “${bot.name}” e todos os seus dados?`)) return
-
-    try {
-      await request(`/api/bots/${bot.id}`, { method: 'DELETE' })
-      setBots((current) => current.filter((item) => item.id !== bot.id))
-      if (selected?.id === bot.id) setSelected(null)
-    } catch (e) {
-      setError(errorMessage(e))
-    }
+    showConfirm(
+      'Excluir assistente',
+      `Excluir “${bot.name}” e todos os seus dados?`,
+      async () => {
+        try {
+          await request(`/api/bots/${bot.id}`, { method: 'DELETE' })
+          setBots((current) => current.filter((item) => item.id !== bot.id))
+          if (selected?.id === bot.id) setSelected(null)
+        } catch (e) {
+          setError(errorMessage(e))
+        }
+      }
+    )
   }
 
   const exportAccount = async () => {
@@ -267,14 +537,18 @@ export default function App() {
   }
 
   const removeAccount = async () => {
-    if (!window.confirm('Excluir sua conta e todos os assistentes, documentos e conversas? Esta ação não pode ser desfeita.')) return
-
-    try {
-      await request('/api/account', { method: 'DELETE' })
-      logout()
-    } catch (e) {
-      setError(errorMessage(e))
-    }
+    showConfirm(
+      'Excluir conta',
+      'Excluir sua conta e todos os assistentes, documentos e conversas? Esta ação não pode ser desfeita.',
+      async () => {
+        try {
+          await request('/api/account', { method: 'DELETE' })
+          logout()
+        } catch (e) {
+          setError(errorMessage(e))
+        }
+      }
+    )
   }
 
   const send = async (event: FormEvent) => {
@@ -285,28 +559,45 @@ export default function App() {
     setQuestion('')
     setMessages((current) => [...current, { role: 'user', content: text }])
     setBusy(true)
+    setError('')
+    setSources([])
+    setRetrievalMode('')
+    setProviderStatus('')
 
     try {
-      const response = await fetch(`${API}/api/public/bots/${selected.id}/chat`, {
+      // Build conversation history from messages (excluding the last user message we just added)
+      const history = messages.slice(-6).map((msg) => ({
+        role: msg.role,
+        content: msg.content,
+      }))
+
+      const response = await fetch(`${API}/api/bots/${selected.id}/playground/chat`, {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: text, visitor_id: 'dashboard-test', conversation_id: conversation }),
+        body: JSON.stringify({ message: text, conversation_history: history }),
       })
-      const result = await response.json()
+      const data = await response.json()
 
       if (!response.ok) {
-        throw new Error(result.detail || 'Falha ao responder')
+        const detail = data?.detail
+        throw new Error(typeof detail === 'string' ? detail : 'Falha ao responder')
       }
+
+      const result: PlaygroundChatOut = data
 
       if (!result.answer) {
         throw new Error('Falha ao responder')
       }
 
-      setConversation(result.conversation_id)
       setMessages((current) => [...current, { role: 'assistant', content: result.answer }])
+      setSources(result.sources || [])
+      setRetrievalMode(result.retrieval_mode || '')
+      setProviderStatus(result.provider_status || '')
     } catch (e) {
-      setMessages((current) => [...current, { role: 'assistant', content: errorMessage(e) }])
+      setError(errorMessage(e))
+      // Remove the assistant message placeholder on error
+      setMessages((current) => current.slice(0, -1))
     } finally {
       setBusy(false)
     }
@@ -343,11 +634,38 @@ export default function App() {
   }
 
   const removeDocument = async (document: DocumentItem) => {
-    if (!selected || !window.confirm(`Excluir o documento “${document.name}”?`)) return
+    console.log('removeDocument called, selected:', selected)
+    if (!selected) return
+    console.log('showConfirm being called')
+    showConfirm(
+      'Excluir documento',
+      `Excluir o documento “${document.name}”?`,
+      async () => {
+        try {
+          await request(`/api/bots/${selected.id}/documents/${document.id}`, { method: 'DELETE' })
+          await refresh()
+          await loadDocuments(selected.id)
+        } catch (e) {
+          setError(errorMessage(e))
+        }
+      }
+    )
+  }
 
+  const reindexDocument = async (document: DocumentItem) => {
+    if (!selected) return
     try {
-      await request(`/api/bots/${selected.id}/documents/${document.id}`, { method: 'DELETE' })
-      await refresh()
+      await request(`/api/bots/${selected.id}/documents/${document.id}/reindex`, { method: 'POST' })
+      await loadDocuments(selected.id)
+    } catch (e) {
+      setError(errorMessage(e))
+    }
+  }
+
+  const retryDocument = async (document: DocumentItem) => {
+    if (!selected) return
+    try {
+      await request(`/api/bots/${selected.id}/documents/${document.id}/retry`, { method: 'POST' })
       await loadDocuments(selected.id)
     } catch (e) {
       setError(errorMessage(e))
@@ -406,6 +724,7 @@ export default function App() {
     )
   }
 
+  
   return (
     <div className="layout">
       {isCreateOpen && (
@@ -626,11 +945,12 @@ export default function App() {
               </div>
             </div>
 
-            <nav className="tabs">
-              <button className={tab === 'overview' ? 'tab active-tab' : 'tab'} onClick={() => setTab('overview')}>Configuração</button>
-              <button className={tab === 'knowledge' ? 'tab active-tab' : 'tab'} onClick={() => setTab('knowledge')}>Base de conhecimento <span className="count">{selected.document_count}</span></button>
-              <button className={tab === 'test' ? 'tab active-tab' : 'tab'} onClick={() => setTab('test')}>Testar assistente</button>
-              <button className={tab === 'publish' ? 'tab active-tab' : 'tab'} onClick={() => setTab('publish')}>Publicar</button>
+            <nav className="tabs" role="tablist" aria-label="Abas do chatbot">
+            <button role="tab" className={tab === 'overview' ? 'tab active-tab' : 'tab'} onClick={() => setTab('overview')} aria-selected={tab === 'overview'}>Configuração</button>
+            <button role="tab" className={tab === 'knowledge' ? 'tab active-tab' : 'tab'} onClick={() => setTab('knowledge')} aria-selected={tab === 'knowledge'}>Base de conhecimento <span className="count">{selected.document_count}</span></button>
+            <button role="tab" className={tab === 'test' ? 'tab active-tab' : 'tab'} onClick={() => setTab('test')} aria-selected={tab === 'test'}>Testar assistente</button>
+            <button role="tab" className={tab === 'publish' ? 'tab active-tab' : 'tab'} onClick={() => setTab('publish')} aria-selected={tab === 'publish'}>Publicar</button>
+            <button role="tab" className={tab === 'history' ? 'tab active-tab' : 'tab'} onClick={() => { setTab('history'); fetchConversations(selected!.id); }} aria-selected={tab === 'history'}>Histórico</button>
             </nav>
 
             {tab === 'overview' && (
@@ -759,26 +1079,70 @@ export default function App() {
                   {!documentsLoading && documents.length === 0 && (
                     <p className="muted">Nenhum documento enviado. Adicione arquivos para ensinar o assistente.</p>
                   )}
-                  {documents.map((document) => (
-                    <div className="document-row" key={document.id}>
-                      <span className="document-icon">▤</span>
-                      <div>
-                        <strong>{document.name}</strong>
-                        <small>
-                          {document.size_chars.toLocaleString('pt-BR')} caracteres
-                          {document.created_at ? ` • ${new Date(document.created_at).toLocaleDateString('pt-BR')}` : ''}
-                        </small>
-                      </div>
-                      <button
-                        type="button"
-                        className="danger document-delete"
-                        onClick={() => removeDocument(document)}
-                        aria-label={`Excluir documento ${document.name}`}
-                      >
-                        Excluir
-                      </button>
-                    </div>
-                  ))}
+                  {documents.map((document) => {
+                      const status = document.indexing_status ?? 'ready'
+                      const isFailed = status === 'failed'
+                      const isProcessing = status === 'processing'
+                      const isPending = status === 'pending'
+                      const showRetry = isFailed && document.index_job
+                      const showReindex = !isProcessing && !isPending
+
+                      return (
+                        <div className="document-row" key={document.id}>
+                          <span className="document-icon">▤</span>
+                          <div>
+                            <strong>{document.name}</strong>
+                            <small>
+                              {document.size_chars.toLocaleString('pt-BR')} caracteres
+                              {document.created_at ? ` • ${new Date(document.created_at).toLocaleDateString('pt-BR')}` : ''}
+                            </small>
+                            <span className={`status-badge ${status}`}>
+                              {status === 'ready' && 'Indexado'}
+                              {status === 'processing' && 'Processando…'}
+                              {status === 'pending' && 'Pendente'}
+                              {status === 'failed' && 'Falhou'}
+                              {status !== 'ready' && status !== 'processing' && status !== 'pending' && status !== 'failed' && status}
+                            </span>
+                            {document.index_job && document.index_job.last_error && (
+                              <small className="error-detail">{document.index_job.last_error}</small>
+                            )}
+                          </div>
+                          <div className="document-actions">
+                            {showReindex && (
+                              <button
+                                type="button"
+                                className="secondary"
+                                onClick={() => reindexDocument(document)}
+                                disabled={isProcessing || isPending}
+                                aria-label={`Reindexar documento ${document.name}`}
+                              >
+                                Reindexar
+                              </button>
+                            )}
+                            {showRetry && (
+                              <button
+                                type="button"
+                                className="secondary"
+                                onClick={() => retryDocument(document)}
+                                disabled={isProcessing || isPending}
+                                aria-label={`Tentar novamente ${document.name}`}
+                              >
+                                Tentar novamente
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="danger document-delete"
+                              onClick={() => removeDocument(document)}
+                              aria-label={`Excluir documento ${document.name}`}
+                              data-testid={`delete-document-${document.id}`}
+                            >
+                              Excluir
+                            </button>
+                          </div>
+                        </div>
+                      )
+                    })}
                 </div>
               </div>
             )}
@@ -790,8 +1154,35 @@ export default function App() {
                     <h2>Teste seu assistente</h2>
                     <p className="muted">Converse com ele antes de publicar.</p>
                   </div>
-                  <button className="secondary" onClick={() => { setMessages([]); setConversation(null) }}>Limpar conversa</button>
+                  <button className="secondary" onClick={() => {
+                    showConfirm(
+                      'Limpar conversa',
+                      'Limpar a conversa e começar do zero?',
+                      () => {
+                        setMessages([]);
+                        setConversation(null);
+                        setSources([]);
+                        setRetrievalMode('');
+                        setProviderStatus('');
+                      },
+                      'primary'
+                    )
+                  }}>Limpar conversa</button>
                 </div>
+
+                {error && (
+                  <div className="toast error" role="alert">
+                    {error}
+                    <button onClick={() => setError('')} aria-label="Fechar">×</button>
+                  </div>
+                )}
+
+                {providerStatus === 'fallback' && (
+                  <div className="toast warning" role="alert">
+                    ⚠ IA indisponível — exibindo mensagem de fallback
+                    <button onClick={() => setProviderStatus('')} aria-label="Fechar">×</button>
+                  </div>
+                )}
 
                 <div className="chat-window">
                   {messages.length === 0 && (
@@ -804,37 +1195,176 @@ export default function App() {
 
                   {messages.map((message, index) => (
                     <div key={`${message.role}-${index}`} className={`message ${message.role}`}>
-                      {message.content}
+                      <div className="message-content">{message.content}</div>
+                      {/* Show sources for assistant messages */}
+                      {message.role === 'assistant' && index === messages.length - 1 && sources.length > 0 && (
+                        <div className="message-sources">
+                          <details>
+                            <summary>Fontes ({sources.length})</summary>
+                            <ul>
+                              {sources.map((source, i) => (
+                                <li key={i}>
+                                  <strong>{source.document_name}</strong>
+                                  <span className="source-excerpt">{source.excerpt}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          </details>
+                        </div>
+                      )}
                     </div>
                   ))}
 
-                  {busy && <div className="message assistant">Pensando…</div>}
+                  {busy && <div className="message assistant"><span className="thinking">Pensando…</span></div>}
                 </div>
+
+                {retrievalMode && (
+                  <div className="retrieval-info">
+                    <span className="retrieval-badge">{retrievalMode.toUpperCase()}</span>
+                    <span className="muted">Modo de recuperação</span>
+                  </div>
+                )}
 
                 <form className="chat-form" onSubmit={send}>
                   <input
                     value={question}
                     onChange={(e) => setQuestion(e.target.value)}
-                    placeholder="Escreva uma mensagem…"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        if (!busy && question.trim()) {
+                          send(e);
+                        }
+                      }
+                    }}
+                    placeholder="Escreva uma mensagem… (Enter para enviar, Shift+Enter para nova linha)"
                     maxLength={4000}
+                    disabled={busy}
                   />
                   <button className="primary" disabled={busy || !question.trim()}>
-                    Enviar ↑
+                    {busy ? 'Enviando…' : 'Enviar ↑'}
                   </button>
                 </form>
               </div>
             )}
 
-            {tab === 'publish' && (
+            {tab === 'publish' && selected && (
               <div className="panel publish-panel">
                 <span className="stat-icon green">↗</span>
                 <h2>Publique em seu site</h2>
-                <p className="muted">
-                  Adicione este trecho antes do fechamento da tag <code>&lt;/body&gt;</code>. O widget do FlowForge estará disponível para seus visitantes.
-                </p>
-                <pre>{`<script src="${API || window.location.origin}/widget.js" data-bot-id="${selected.id}" defer></script>`}</pre>
-                <p className="muted">O widget pode ser testado após iniciar a API. Configure a URL pública da API em VITE_API_URL.</p>
 
+                {/* Status Section */}
+                <div className="publish-status">
+                  <div className="status-card">
+                    <div className={`status-badge ${publishingStatus?.is_published ? 'published' : 'unpublished'}`}>
+                      {publishingStatus?.is_published ? 'Publicado' : 'Não publicado'}
+                    </div>
+                    <div className="status-detail">
+                      <strong>Status:</strong> {publishingStatus?.is_published ? 'Disponível publicamente' : 'Privado — apenas você pode testar'}
+                    </div>
+                    {publishingStatus?.published_at && (
+                      <div className="status-detail">
+                        <strong>Publicado em:</strong>{' '}
+                        {new Date(publishingStatus.published_at).toLocaleString('pt-BR')}
+                      </div>
+                    )}
+                    <div className="status-card">
+                      <div className={`status-badge ${selected.is_active ? 'active' : 'inactive'}`}>
+                        {selected.is_active ? 'Ativo' : 'Inativo'}
+                      </div>
+                      <div className="status-detail">
+                        <strong>Estado:</strong> {selected.is_active ? 'O chatbot está habilitado' : 'O chatbot está desabilitado — publique apenas quando ativo'}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Actions Section */}
+                {!publishingLoading && publishingStatus && (
+                  <div className="publish-actions">
+                    {publishingStatus.is_published ? (
+                      <button
+                        className="danger"
+                        onClick={() => {
+                          showConfirm(
+                            'Despublicar chatbot',
+                            'Tem certeza que deseja despublicar este chatbot? Ele não estará mais acessível publicamente.',
+                            () => void unpublishBot(selected.id)
+                          )
+                        }}
+                        disabled={!selected.is_active}
+                      >
+                        Despublicar
+                      </button>
+                    ) : (
+                      <button
+                        className="primary"
+                        onClick={() => {
+                          if (!selected.is_active) {
+                            setPublishingError('O chatbot precisa estar ativo para ser publicado. Ative-o na configuração.')
+                            return
+                          }
+                          void publishBot(selected.id)
+                        }}
+                        disabled={!selected.is_active}
+                      >
+                        Publicar
+                      </button>
+                    )}
+                    {!selected.is_active && (
+                      <span className="muted small">Ative o chatbot na aba Configuração para poder publicá-lo.</span>
+                    )}
+                  </div>
+                )}
+
+                {publishingLoading && <div className="publish-loading">Processando…</div>}
+
+                {publishingError && (
+                  <div className="toast warning" style={{ marginTop: 16 }}>
+                    {publishingError}
+                    <button type="button" onClick={() => setPublishingError('')}>×</button>
+                  </div>
+                )}
+
+                {/* Embed Snippet Section */}
+                {publishingStatus && (
+                  <div className="publish-snippet">
+                    <h3>Código de incorporação</h3>
+                    <p className="muted">
+                      Copie e cole este código antes do fechamento da tag <code>&lt;/body&gt;</code> no seu site.
+                    </p>
+                    <div className="snippet-container">
+                      <pre>{publishingStatus.embed_snippet}</pre>
+                      <button
+                        className="copy-button"
+                        onClick={copyEmbedSnippet}
+                        aria-label={copiedSnippet ? 'Copiado!' : 'Copiar para a área de transferência'}
+                      >
+                        {copiedSnippet ? '✓ Copiado!' : 'Copiar'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Widget Preview Section */}
+                {publishingStatus?.is_published && publishingStatus?.public_url && (
+                  <div className="publish-preview">
+                    <h3>Pré-visualização do widget</h3>
+                    <p className="muted">
+                      Teste o widget publicado abaixo. Esta pré-visualização carrega o widget real do seu chatbot.
+                    </p>
+                    <div className="preview-container">
+                      <iframe
+                        src={`${publishingStatus.public_url}?preview=true`}
+                        title={`Preview do chatbot ${selected.name}`}
+                        allow="clipboard-write"
+                        sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* Publishing Checklist */}
                 <div className="publish-checklist">
                   <h3>Checklist de publicação</h3>
                   {[
@@ -843,6 +1373,7 @@ export default function App() {
                     { label: 'Instruções adicionadas', done: selected.instructions.trim().length > 0 },
                     { label: 'Base de conhecimento com documentos', done: documents.length > 0 },
                     { label: 'Domínios do widget configurados', done: (selected.allowed_domains || []).length > 0 },
+                    { label: 'Chatbot ativo', done: selected.is_active },
                   ].map((item) => (
                     <div className={`checklist-item ${item.done ? 'done' : ''}`} key={item.label}>
                       <span aria-hidden="true">{item.done ? '✓' : '○'}</span>
@@ -852,9 +1383,192 @@ export default function App() {
                 </div>
               </div>
             )}
+
+            {tab === 'history' && selected && (
+              <div className="panel history-panel">
+                <span className="stat-icon blue">◷</span>
+                <h2>Histórico de conversas</h2>
+
+                {conversationsError && (
+                  <div className="toast error" role="alert">
+                    {conversationsError}
+                    <button type="button" onClick={() => setConversationsError('')}>×</button>
+                  </div>
+                )}
+
+                {/* Conversation List */}
+                {selectedConversation ? (
+                  <div className="history-detail">
+                    <div className="history-header">
+                      <button className="back-button" onClick={() => setSelectedConversation(null)}>← Voltar</button>
+                      <div className="conversation-meta">
+                        <strong>Conversa #{selectedConversation.id}</strong>
+                        <span className="muted">Visitante: {selectedConversation.visitor_id.slice(0, 8)}…</span>
+                        <span className="muted">Iniciada em: {new Date(selectedConversation.created_at).toLocaleString('pt-BR')}</span>
+                      </div>
+                    </div>
+
+                    {conversationMessagesError && (
+                      <div className="toast error" role="alert">
+                        {conversationMessagesError}
+                        <button type="button" onClick={() => setConversationMessagesError('')}>×</button>
+                      </div>
+                    )}
+
+                    <div className="conversation-messages">
+                      {selectedConversation.messages.length === 0 ? (
+                        <div className="empty-state">
+                          <p className="muted">Nenhuma mensagem nesta conversa.</p>
+                        </div>
+                      ) : (
+                        selectedConversation.messages.map((message, index) => (
+                          <div key={`${message.id}-${index}`} className={`message ${message.role}`}>
+                            <div className="message-header">
+                              <span className="message-role">{message.role === 'user' ? 'Visitante' : 'Assistente'}</span>
+                              <span className="message-time">{new Date(message.created_at).toLocaleTimeString('pt-BR')}</span>
+                            </div>
+                            <div className="message-content">{message.content}</div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+
+                    {conversationMessagesNextCursor && !conversationMessagesLoading && (
+                      <button
+                        className="load-more"
+                        onClick={loadMoreConversationMessages}
+                        disabled={conversationMessagesLoading}
+                      >
+                        Carregar mensagens anteriores
+                      </button>
+                    )}
+
+                    {conversationMessagesLoading && <div className="loading">Carregando…</div>}
+
+                    <div className="history-actions">
+                      <button
+                        className="danger"
+                        onClick={() => setShowDeleteConfirm(selectedConversation!.id)}
+                      >
+                        Excluir conversa
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="history-list">
+                    {conversations.length === 0 && !conversationsLoading ? (
+                      <div className="empty-state">
+                        <div className="empty-icon">◷</div>
+                        <h3>Nenhuma conversa encontrada</h3>
+                        <p className="muted">As conversas aparecerão aqui quando visitantes interagirem com seu chatbot publicado.</p>
+                      </div>
+                    ) : (
+                      <>
+                        <ul className="conversations-list">
+                          {conversations.map((conversation) => (
+                            <li key={conversation.id} className="conversation-item" onClick={() => openConversation(conversation.id)}>
+                              <div className="conversation-info">
+                                <div className="conversation-id">Conversa #{conversation.id}</div>
+                                <div className="conversation-meta-row">
+                                  <span className="visitor-id">Visitante: {conversation.visitor_id.slice(0, 8)}…</span>
+                                  <span className="message-count">{conversation.message_count} mensagens</span>
+                                </div>
+                                <div className="conversation-meta-row">
+                                  <span className="created-at">{new Date(conversation.created_at).toLocaleString('pt-BR')}</span>
+                                  {conversation.last_message && (
+                                    <span className="last-message-preview">{conversation.last_message.role === 'user' ? '👤' : '🤖'} {conversation.last_message.content.slice(0, 60)}{conversation.last_message.content.length > 60 ? '…' : ''}</span>
+                                  )}
+                                </div>
+                              </div>
+                              <span className="chevron">→</span>
+                            </li>
+                          ))}
+                        </ul>
+
+                        {conversationsNextCursor && !conversationsLoading && (
+                          <button
+                            className="load-more"
+                            onClick={loadMoreConversations}
+                            disabled={conversationsLoading}
+                          >
+                            Carregar mais conversas
+                          </button>
+                        )}
+
+                        {conversationsLoading && <div className="loading">Carregando…</div>}
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {/* Delete Confirmation Modal */}
+                {showDeleteConfirm && (
+                  <div className="modal-backdrop" onClick={() => setShowDeleteConfirm(null)}>
+                    <div className="modal" role="dialog" aria-modal="true" aria-labelledby="delete-confirm-title" onClick={(event) => event.stopPropagation()}>
+                      <div className="modal-header">
+                        <h3 id="delete-confirm-title">Excluir conversa</h3>
+                      </div>
+                      <p>Tem certeza que deseja excluir a conversa #{showDeleteConfirm}? Esta ação não pode ser desfeita.</p>
+                      <div className="modal-actions">
+                        <button className="secondary" type="button" onClick={() => setShowDeleteConfirm(null)}>
+                          Cancelar
+                        </button>
+                        <button className="danger" type="button" onClick={() => deleteConversation(selected!.id, showDeleteConfirm)}>
+                          Excluir
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Generic Confirmation Modal */}
+                {confirmModal && (
+                  <div data-testid="confirm-modal" style={{ position: 'fixed', top: 0, left: 0, width: '100%', height: '100%', background: 'rgba(0,0,0,0.5)', zIndex: 9999 }}>
+                    <div style={{ position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%,-50%)', background: 'white', padding: '20px', borderRadius: '8px' }}>
+                      <h3>{confirmModal.title}</h3>
+                      <p>{confirmModal.message}</p>
+                      <button onClick={closeConfirm}>Cancelar</button>
+                      <button onClick={confirmModal.onConfirm}>{confirmModal.title.startsWith('Excluir') ? 'Excluir' : 'Confirmar'}</button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </section>
         )}
       </main>
+
+      {/* Delete Confirmation Modal */}
+      {showDeleteConfirm && (
+        <div className="modal-backdrop" onClick={() => setShowDeleteConfirm(null)}>
+          <div className="modal" role="dialog" aria-modal="true" aria-labelledby="delete-confirm-title" onClick={(event) => event.stopPropagation()}>
+            <div className="modal-header">
+              <h3 id="delete-confirm-title">Excluir conversa</h3>
+            </div>
+            <p>Tem certeza que deseja excluir a conversa #{showDeleteConfirm}? Esta ação não pode ser desfeita.</p>
+            <div className="modal-actions">
+              <button className="secondary" type="button" onClick={() => setShowDeleteConfirm(null)}>
+                Cancelar
+              </button>
+              <button className="danger" type="button" onClick={() => deleteConversation(selected!.id, showDeleteConfirm)}>
+                Excluir
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Generic Confirmation Modal */}
+      {confirmModal && (
+        <div data-testid="confirm-modal" style={{ position: 'fixed', top: 0, left: 0, width: '100%', height: '100%', background: 'rgba(0,0,0,0.5)', zIndex: 9999 }}>
+          <div style={{ position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%,-50%)', background: 'white', padding: '20px', borderRadius: '8px' }}>
+            <h3>{confirmModal.title}</h3>
+            <p>{confirmModal.message}</p>
+            <button onClick={closeConfirm}>Cancelar</button>
+            <button onClick={confirmModal.onConfirm}>{confirmModal.title.startsWith('Excluir') ? 'Excluir' : 'Confirmar'}</button>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
