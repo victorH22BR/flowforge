@@ -6,8 +6,24 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship,
 from app.config import settings
 
 
-connect_args = {"check_same_thread": False} if settings.database_url.startswith("sqlite") else {}
-engine = create_engine(settings.database_url, connect_args=connect_args)
+def _create_engine() -> create_engine:
+    """Create SQLAlchemy engine with appropriate pool settings for the database dialect."""
+    connect_args = {"check_same_thread": False} if settings.database_url.startswith("sqlite") else {}
+    
+    if settings.database_url.startswith("postgresql"):
+        # PostgreSQL connection pool settings for production
+        return create_engine(
+            settings.database_url,
+            connect_args=connect_args,
+            pool_size=5,
+            max_overflow=10,
+            pool_recycle=300,
+            pool_pre_ping=True,
+        )
+    return create_engine(settings.database_url, connect_args=connect_args)
+
+
+engine = _create_engine()
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 
@@ -131,6 +147,7 @@ class DocumentIndexJob(Base):
     locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    worker_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     document: Mapped[KnowledgeDocument] = relationship(back_populates="index_job")
 
 
@@ -170,3 +187,11 @@ class RateLimitBucket(Base):
     window_start: Mapped[int] = mapped_column(Integer, primary_key=True)
     expires_at: Mapped[int] = mapped_column(Integer, index=True, nullable=False)
     count: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+class WidgetCapabilityToken(Base):
+    __tablename__ = "widget_capability_tokens"
+
+    jti: Mapped[str] = mapped_column(String(36), primary_key=True)
+    bot_id: Mapped[int] = mapped_column(ForeignKey("chatbots.id", ondelete="CASCADE"), index=True)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

@@ -81,7 +81,7 @@ def test_database_queue_claim_completion_and_retry(tmp_path):
 
     claimed = claim_next_job(factory)
     assert claimed is not None
-    job_id, claimed_document_id, attempt = claimed
+    job_id, claimed_document_id, attempt, worker_id = claimed
     assert claimed_document_id == document_id
     assert attempt == 1
 
@@ -89,14 +89,14 @@ def test_database_queue_claim_completion_and_retry(tmp_path):
         chunk_id, content = db.execute(
             select(DocumentChunk.id, DocumentChunk.content)
         ).one()
-    record_job_failure(job_id, document_id, attempt, TimeoutError(), factory)
+    record_job_failure(job_id, document_id, worker_id, attempt, TimeoutError(), factory)
     with factory() as db:
         job = db.get(DocumentIndexJob, job_id)
         assert job.status == "pending"
         assert job.last_error == "TimeoutError"
         available_at = job.available_at.replace(tzinfo=timezone.utc)
         assert available_at > datetime.now(timezone.utc) - timedelta(seconds=1)
-    complete_job(job_id, document_id, [(chunk_id, content)], [[0.1, 0.9]], factory)
+    complete_job(job_id, document_id, worker_id, [(chunk_id, content)], [[0.1, 0.9]], factory)
     with factory() as db:
         assert db.get(DocumentIndexJob, job_id) is None
         assert db.get(KnowledgeDocument, document_id).indexing_status == "ready"

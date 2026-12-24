@@ -7,7 +7,7 @@ from collections import Counter
 import asyncio
 import threading
 import weakref
-from typing import Optional
+from typing import Any, Optional
 
 import httpx
 

@@ -2,10 +2,13 @@ from contextlib import asynccontextmanager
 import asyncio
 import json
 import logging
+import re
+import secrets
+import uuid
 from pathlib import Path
 import sys
 from time import perf_counter
-from urllib.parse import urlparse
+from urllib.parse import urlparse, parse_qs
 from datetime import datetime, timedelta, timezone
 
 import jwt
@@ -25,6 +28,7 @@ from app.ai import (
     generate_answer,
     hybrid_chunk_context,
 )
+from app.logging_config import setup_logging
 from app.auth import (
     create_token,
     create_action_token,
@@ -56,8 +60,10 @@ from app.models import (
     DocumentIndexJob,
     KnowledgeDocument,
     Message,
+    RateLimitBucket,
     SessionLocal,
     User,
+    WidgetCapabilityToken,
     engine,
 )
 from app.schemas import (
@@ -88,10 +94,101 @@ from app.rate_limit import client_address, consume_rate_limit
 from app.widget_page import WIDGET_HTML
 
 
+# Sensitive query parameter names that should be redacted in logs
+SENSITIVE_PARAMS = {
+    "token",
+    "access_token",
+    "refresh_token",
+    "password",
+    "secret",
+    "key",
+    "api_key",
+    "authorization",
+    "code",
+    "state",
+    "nonce",
+    "csrf",
+    "xsrf",
+    "email",
+    "user",
+    "username",
+    "id",
+    "user_id",
+    "visitor_id",
+    "conversation_id",
+    "bot_id",
+    "document_id",
+    "capability",
+}
+
+
+def sanitize_url(url: str) -> str:
+    """Sanitize URL by removing sensitive query parameters and path segments.
+
+    Args:
+        url: The full URL to sanitize
+
+    Returns:
+        Sanitized URL with sensitive parameters redacted
+    """
+    try:
+        parsed = urlparse(url)
+        # Sanitize query parameters
+        query_params = parse_qs(parsed.query, keep_blank_values=True)
+        sanitized_params = {}
+        for key, values in query_params.items():
+            if key.lower() in SENSITIVE_PARAMS:
+                sanitized_params[key] = ["[REDACTED]"]
+            else:
+                sanitized_params[key] = values
+
+        # Rebuild query string
+        from urllib.parse import urlencode
+        sanitized_query = urlencode(sanitized_params, doseq=True)
+
+        # Sanitize path segments that look like IDs (UUIDs, long numeric strings)
+        # But keep the endpoint structure intact
+        path_parts = parsed.path.split("/")
+        sanitized_parts = []
+        for part in path_parts:
+            # Redact UUID-like strings (36 chars with hyphens)
+            if len(part) == 36 and part.count("-") == 4:
+                sanitized_parts.append("[UUID]")
+            # Redact long numeric IDs (20+ digits)
+            elif part.isdigit() and len(part) >= 20:
+                sanitized_parts.append("[ID]")
+            # Redact base64url-like tokens (22+ chars, alphanumeric + -_)
+            elif len(part) >= 22 and all(c.isalnum() or c in "-_" for c in part):
+                # Check if it looks like a token (high entropy)
+                sanitized_parts.append("[TOKEN]")
+            else:
+                sanitized_parts.append(part)
+
+        sanitized_path = "/".join(sanitized_parts)
+
+        # Rebuild URL
+        from urllib.parse import urlunparse
+        return urlunparse((
+            parsed.scheme,
+            parsed.netloc,
+            sanitized_path,
+            parsed.params,
+            sanitized_query,
+            parsed.fragment,
+        ))
+    except Exception:
+        # If parsing fails, return a generic sanitized path
+        return "/[REDACTED]"
+
+
 @asynccontextmanager
 async def lifespan(app_instance: FastAPI):
     settings.validate_deployment()
     app_instance.state.document_upload_semaphore = _document_upload_semaphore
+    # Initialize structured logging
+    log_level = getattr(logging, settings.log_level.upper(), logging.INFO) if hasattr(settings, "log_level") else logging.INFO
+    log_format = getattr(settings, "log_format", "json") if hasattr(settings, "log_format") else "json"
+    setup_logging(level=log_level, log_format=log_format)
     if settings.app_env.lower() != "production":
         upgrade_development_schema(engine)
     yield
@@ -101,27 +198,70 @@ app = FastAPI(title="FlowForge API", version="0.2.0", description="API para cria
 app.add_middleware(CORSMiddleware, allow_origins=[origin.strip() for origin in settings.cors_origins.split(",") if origin.strip()], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 
 
+def extract_correlation_id(request: Request) -> str:
+    """Extract or generate a request correlation ID.
+
+    Accepts a valid incoming correlation ID or generates a new one.
+    Enforces a reasonable maximum length (16 hex characters).
+    Rejects malformed values safely without failing the request.
+    """
+    header_value = request.headers.get("X-Correlation-ID")
+    if header_value:
+        # Validate: must be alphanumeric (hex) and not exceed 16 characters
+        # Allow format like "a1b2c3d4" or "a1b2-c3d4-e5f6" ( UUID-like but truncated )
+        cleaned = header_value.strip()
+        if re.match(r"^[0-9a-fA-F]{1,16}$", cleaned):
+            return cleaned
+        # If invalid, fall through to generate a new one
+    # Generate a new correlation ID (16 hex characters)
+    return uuid.uuid4().hex[:16]
+
+
 class RequestLoggingMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
+        correlation_id = extract_correlation_id(request)
+        request.state.correlation_id = correlation_id
+
         started = perf_counter()
         response = await call_next(request)
+        duration_ms = round((perf_counter() - started) * 1000, 2)
+
+        # Include correlation ID in response header
+        response.headers["X-Correlation-ID"] = correlation_id
+
         bucket = "5xx" if response.status_code >= 500 else "4xx" if response.status_code >= 400 else "2xx"
         _status_counts[bucket] += 1
-        logging.getLogger("flowforge.request").info(
-            json.dumps(
-                {
-                    "method": request.method,
-                    "path": request.url.path,
-                    "status": response.status_code,
-                    "duration_ms": round((perf_counter() - started) * 1000, 2),
-                },
-                ensure_ascii=False,
-            )
-        )
+
+        logger = logging.getLogger("flowforge.request")
+        log_record = {
+            "method": request.method,
+            "path": sanitize_url(str(request.url)),
+            "status": response.status_code,
+            "duration_ms": duration_ms,
+            "correlation_id": correlation_id,
+        }
+        logger.info(json.dumps(log_record, ensure_ascii=False))
+
         return response
 
 
 app.add_middleware(RequestLoggingMiddleware)
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    correlation_id = getattr(request.state, "correlation_id", "unknown")
+    logger = logging.getLogger("flowforge.exceptions")
+    logger.error(
+        "Unhandled exception during request",
+        extra={
+            "correlation_id": correlation_id,
+            "path": request.url.path,
+            "method": request.method,
+        },
+        exc_info=exc,
+    )
+    return JSONResponse(status_code=500, content={"detail": "Internal server error"})
 
 
 class CookieCSRFMiddleware(BaseHTTPMiddleware):
@@ -137,9 +277,16 @@ class CookieCSRFMiddleware(BaseHTTPMiddleware):
         )
         if unsafe_method and uses_cookie_auth:
             origin = request.headers.get("origin")
-            # Cookie auth requires Origin validation.
-            # If no Origin header, reject (TestClient doesn't send Origin,
-            # but real browsers send Origin via SameSite cookie policy).
+            # If Origin header is missing, fall back to Referer header
+            # This improves compatibility with API clients (TestClient, curl, etc.)
+            # while maintaining security for browser-based requests.
+            if origin is None:
+                referer = request.headers.get("referer")
+                if referer:
+                    parsed_referer = urlparse(referer)
+                    if parsed_referer.scheme and parsed_referer.netloc:
+                        origin = f"{parsed_referer.scheme}://{parsed_referer.netloc}"
+            # If still no origin/referer, reject the request
             if origin is None:
                 return JSONResponse(
                     {"detail": "Origem não autorizada"},
@@ -274,6 +421,7 @@ def validate_public_origin(
     bot: Chatbot,
     capability: str | None = None,
     authenticated_user: User | None = None,
+    db: Session | None = None,
 ) -> None:
     # Check if bot is published and active for public access
     if not bot.is_published:
@@ -296,11 +444,28 @@ def validate_public_origin(
             capability,
             settings.secret_key,
             algorithms=["HS256"],
-            options={"require": ["exp", "sub", "origin"]},
+            audience="widget",
+            options={"require": ["exp", "sub", "origin", "jti", "aud", "iss"]},
         )
+        # Validate issuer (audience is validated by jwt.decode with audience parameter)
+        if claims.get("iss") != "flowforge":
+            raise ValueError("Invalid token issuer")
+
+        # One-time-use enforcement: check if jti has already been used
+        jti = str(claims["jti"])
+        existing = db.get(WidgetCapabilityToken, jti)
+        if existing is not None and existing.used_at is not None:
+            raise ValueError("Token already used")
+
         origin = str(claims["origin"]).lower().rstrip("/")
         if str(claims["sub"]) != str(bot.id) or origin not in allowed:
             raise ValueError("Capacidade inválida")
+
+        # Mark token as used (the row was pre-created at token generation)
+        # We just update the timestamp to mark it as consumed
+        if existing:
+            existing.used_at = datetime.now(timezone.utc)
+            db.commit()
     except (jwt.PyJWTError, TypeError, ValueError, KeyError):
         raise HTTPException(status_code=403, detail="Origem não autorizada para este assistente") from None
 
@@ -319,7 +484,21 @@ def liveness():
 def readiness(db: Session = Depends(get_db)):
     try:
         db.execute(select(1))
-        return {"status": "ready"}
+        # Include connection pool status for operational visibility
+        pool = engine.pool
+        pool_status = {
+            "size": pool.size(),
+            "checked_in": pool.checked_in(),
+            "checked_out": pool.checked_out(),
+            "overflow": pool.overflow(),
+        }
+        return {
+            "status": "ready",
+            "checks": {
+                "database": "connected",
+                "pool": pool_status,
+            },
+        }
     except Exception as exc:
         raise HTTPException(status_code=503, detail="Banco de dados indisponível") from exc
 
@@ -491,11 +670,25 @@ def widget_capability(
             referer_origin = f"{parsed_referer.scheme.lower()}://{parsed_referer.netloc.lower().rstrip('/')}"
     if allowed and (origin_value not in allowed or referer_origin != origin_value):
         raise HTTPException(status_code=403, detail="Origem não autorizada para este assistente")
+
+    # Generate unique token ID (jti) for one-time-use enforcement
+    jti = secrets.token_urlsafe(16)
+    now = datetime.now(timezone.utc)
+    exp = now + timedelta(minutes=15)
+
+    # Store the jti for one-time-use enforcement (TTL = token expiry + small buffer)
+    db.add(WidgetCapabilityToken(jti=jti, bot_id=bot.id))
+    db.commit()
+
     token = jwt.encode(
         {
+            "jti": jti,
             "sub": str(bot.id),
             "origin": origin_value,
-            "exp": datetime.now(timezone.utc) + timedelta(minutes=15),
+            "aud": "widget",
+            "iss": "flowforge",
+            "exp": exp,
+            "iat": now,
         },
         settings.secret_key,
         algorithm="HS256",
@@ -1221,7 +1414,7 @@ def get_public_bot(
     bot = db.get(Chatbot, bot_id)
     if not bot:
         raise HTTPException(status_code=404, detail="Chatbot não encontrado")
-    validate_public_origin(request, bot, capability, user)
+    validate_public_origin(request, bot, capability, user, db)
     return {
         "id": bot.id,
         "name": bot.name,
@@ -1248,7 +1441,7 @@ async def public_chat(
     )
     if not bot:
         raise HTTPException(status_code=404, detail="Chatbot não encontrado")
-    validate_public_origin(request, bot, capability, user)
+    validate_public_origin(request, bot, capability, user, db)
     conversation = None
     if data.conversation_id:
         conversation = db.scalar(
