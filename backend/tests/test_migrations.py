@@ -71,7 +71,7 @@ def test_development_bootstrap_upgrades_legacy_unversioned_data(tmp_path):
         assert connection.scalar(
             text("SELECT email FROM users WHERE id = 1")
         ) == "legacy@example.test"
-        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "20261222_2200"
+        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "20261224_1800"
         assert "token_version" in {column["name"] for column in inspect(connection).get_columns("users")}
         assert inspect(connection).has_table("document_index_jobs")
         assert inspect(connection).has_table("widget_capability_tokens")
@@ -119,5 +119,5 @@ def test_development_bootstrap_recognizes_current_unversioned_schema(tmp_path):
     upgrade_development_schema(engine)
 
     with engine.connect() as connection:
-            assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "20261222_2200"
+            assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "20261224_1800"
     engine.dispose()
